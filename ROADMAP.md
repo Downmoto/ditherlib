@@ -1,0 +1,103 @@
+# Ditherlib roadmap
+
+## 1.1.0 · Optimisation and API clarity
+
+The goal for 1.1.0 is to reduce rendering time while preserving deterministic,
+pixel-identical output and compatibility with the 1.0 public API.
+
+### Performance targets
+
+These are proposed targets for the machine that ran the September 17, 2026
+Criterion suite. The baselines are medians from that run. Use a fresh local
+baseline when comparing results on another machine.
+
+| Benchmark | Baseline | Target |
+| --- | ---: | ---: |
+| Colour halftone, CMYK, 1024×1024 | 95.82 ms | < 45 ms |
+| Riemersma, history 16, 1024×1024 | 49.70 ms | < 30 ms |
+| Halftone, 1024×1024 | 23.87 ms | < 12 ms |
+| Floyd-Steinberg, 1024×1024 | 23.40 ms | < 18 ms |
+| Ordered, dominant colour, 4×4 pixels, 128×128 | 941 µs | < 250 µs |
+| PICO-8, Oklab colour matching, 16,384 lookups | 2.80 ms | < 1.50 ms |
+| Threshold, PICO-8, polygon selection, 128×128 | 795 µs | < 400 µs |
+
+### P0 · Shared rendering costs
+
+- [ ] **Dominant colour sampling.** Compare small stack-based counters with
+  reusable storage for larger cells. Preserve coverage weights and tie-breaking.
+  Check all six effects that share this sampler.
+- [ ] **Palette matching.** Compute each candidate distance once. Cache palette
+  luminance and compute input luminance once per lookup. Evaluate a lookup
+  table for sRGB linearisation and check ties in every colour space.
+- [ ] **Halftoning.** Profile coordinate rotation, wrapping and shape evaluation.
+  Precompute invariant screen values where useful. Test incremental coordinates
+  against the reference output at screen boundaries for monochrome, RGB and CMYK.
+
+### P1 · Algorithm-specific improvements
+
+- [ ] **Hilbert traversal.** Compare incremental and recursive traversal. Skip
+  padded regions while preserving visit order and history resets. Add narrow,
+  rectangular and non-power-of-two benchmarks.
+- [ ] **Riemersma history.** Measure contiguous storage and weighted accumulation
+  at history lengths 1, 16 and 64.
+- [ ] **Source palette reduction.** Benchmark larger sources, then evaluate
+  partial selection, cached bucket ranges and a single-colour fast path.
+- [ ] **Polygon rasterisation.** Fill interior spans directly and limit
+  supersampling to edges. Verify coverage against the per-sample reference.
+
+### P2 · Follow-up experiments
+
+- [ ] Profile diffusion inner loops across kernel sizes and both scan orders.
+- [ ] Evaluate SIMD for palette distances and screen calculations.
+- [ ] Measure optional parallel processing on independent rows, including
+  scheduling costs on small images. Preserve a portable serial path.
+
+### Public API clarity
+
+- [ ] Document when settings leave output unchanged. At 1×1, all sampling
+  modes use the same source pixel. Threshold grid offsets also leave output
+  unchanged. Show how a one-pixel shift affects a 4×4 grid and how a
+  four-pixel shift restores the original Threshold cell boundaries.
+- [ ] Explain offset units. Ordered dithering uses `with_grid_offset()` to
+  move the grid in image pixels and `with_offset()` to move the threshold
+  map in logical pixels. Show both on the same image with a 4×4 grid.
+- [ ] Add output comparisons for all six grid-based effects. Cover partial
+  cells, negative offsets, repeating patterns and vertical shifts that
+  reverse serpentine scan direction.
+- [ ] Document and test other parameter interactions, including zero noise
+  strength and seed, Riemersma history length one and decay, and the unused
+  horizontal screen coordinate in line halftones.
+- [ ] Consolidate repeated configuration logic around the internal
+  `PixelGrid` while retaining all 1.0 public methods.
+
+### Verification
+
+1. Follow [the benchmark guide](BENCHMARKS.md) to save a 1.0 baseline before
+   changing the implementation. Profile the relevant cases to confirm the cost.
+2. Compare output bytes with 1.0 across fixtures, masks, offsets, partial cells
+   and pipelines. Add regression tests for any uncovered edge cases.
+3. Measure each change independently, then rerun the full suite on the same
+   machine. Repeat noisy cases and investigate regressions in adjacent options.
+4. Run the test suite and check public API compatibility before release.
+   Record measured gains and remaining gaps in the release notes.
+
+## 2.0.0 · Public API simplification
+
+Reduce duplicate configuration methods while keeping distinct rendering
+controls accessible. Evaluate these changes together before finalising the API.
+
+- [ ] **Dimensions.** Replace separate width and height builders and getters
+  with paired size methods. Keep rectangular dimensions and add a matching
+  `cell_size()` getter for both halftone effects.
+- [ ] **Shared grid.** Consider exposing `PixelGrid` so callers can reuse
+  dimensions, sampling and offsets across all six grid-based effects.
+  Evaluate whether `with_grid()` can replace the per-effect grid builders.
+- [ ] **Naming and units.** Standardise dimension and offset names. Give the
+  ordered map offset an explicit name such as `with_map_offset()`. Preserve
+  independent control of the grid origin and pattern position.
+- [ ] **Palette representations.** Review `nearest()` and `nearest_colour()`
+  alongside `iter()` and `colours()`. Check how callers use typed `Colour`
+  values and raw RGB arrays before consolidating methods.
+- [ ] **Migration.** Remove redundant methods only where the replacement
+  covers their useful behaviour. Publish a migration guide with before and
+  after examples, update bundled examples and verify equivalent output.
