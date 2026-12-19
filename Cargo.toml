@@ -15,6 +15,7 @@ exclude = ["/*.jpg", "assets/", "tests/fixtures", "tools/"]
 
 [features]
 default = ["jpeg", "png"]
+parallel = []
 avif = ["image/avif"]
 bmp = ["image/bmp"]
 dds = ["image/dds"]

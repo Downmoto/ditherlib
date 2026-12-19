@@ -164,27 +164,106 @@ impl Effect for Halftone {
         );
         let image_width = dimensions.0 as usize;
 
-        for y in min_y..max_y {
-            for x in min_x..max_x {
-                let pixel_index = y as usize * image_width + x as usize;
-                if mask.coverage_bytes()[pixel_index] == 0 {
-                    continue;
+        let adjustment_at = |x: u32, y: u32| {
+            ((screen.threshold(x as f32 + 0.5, y as f32 + 0.5) - 0.5) * 255.0).round() as i32
+        };
+        // With no rotation or phase, power-of-two wrapping repeats exactly
+        // while every half-pixel centre is representable in f32.
+        let area = u64::from(self.cell_width) * u64::from(self.cell_height);
+        let tile = (screen.power_of_two
+            && self.angle == 0.0
+            && self.phase == (0.0, 0.0)
+            && max_x.max(max_y) <= 1 << 23
+            && area <= 1024
+            && u64::from(max_x - min_x) * u64::from(max_y - min_y) >= 4 * area)
+            .then(|| {
+                let mut values = Vec::with_capacity(area as usize);
+                for y in 0..self.cell_height {
+                    for x in 0..self.cell_width {
+                        values.push(adjustment_at(x, y));
+                    }
                 }
-                let byte_index = pixel_index * 4;
-                let adjustment = ((screen.threshold(x as f32 + 0.5, y as f32 + 0.5) - 0.5) * 255.0)
-                    .round() as i32;
-                let colour = [
-                    input[byte_index],
-                    input[byte_index + 1],
-                    input[byte_index + 2],
-                ]
-                .map(|channel| (i32::from(channel) + adjustment).clamp(0, 255) as u8);
-                let colour = self.palette.nearest_colour(colour);
-                output[byte_index..byte_index + 3].copy_from_slice(&colour);
+                values
+            });
+        let nearest = self.palette.pixel_matcher();
+        let render = |start: u32, end: u32, offset: usize, output: &mut [u8]| {
+            for y in start..end {
+                for x in min_x..max_x {
+                    let pixel_index = y as usize * image_width + x as usize;
+                    if mask.coverage_bytes()[pixel_index] == 0 {
+                        continue;
+                    }
+                    let byte_index = pixel_index * 4;
+                    let adjustment = match &tile {
+                        Some(values) => {
+                            values[((y & (self.cell_height - 1)) * self.cell_width
+                                + (x & (self.cell_width - 1)))
+                                as usize]
+                        }
+                        None => adjustment_at(x, y),
+                    };
+                    let colour = [
+                        input[byte_index],
+                        input[byte_index + 1],
+                        input[byte_index + 2],
+                    ]
+                    .map(|channel| (i32::from(channel) + adjustment).clamp(0, 255) as u8);
+                    let colour = nearest(colour);
+                    output[byte_index - offset..byte_index - offset + 3].copy_from_slice(&colour);
+                }
             }
+        };
+        #[cfg(feature = "parallel")]
+        if render_parallel(output, image_width, (min_x, min_y, max_x, max_y), &render) {
+            return Ok(());
         }
+        render(min_y, max_y, 0, output);
         Ok(())
     }
+}
+
+// Workers read from the same input, but own disjoint output bands.
+// Keep absolute coordinates so phase and rotation agree at band boundaries.
+#[cfg(feature = "parallel")]
+fn render_parallel(
+    output: &mut [u8],
+    width: usize,
+    bounds: (u32, u32, u32, u32),
+    render: &(impl Fn(u32, u32, usize, &mut [u8]) + Sync),
+) -> bool {
+    const PIXELS_PER_WORKER: usize = 65_536;
+    let (left, top, right, bottom) = bounds;
+    let height = (bottom - top) as usize;
+    let pixels = height * (right - left) as usize;
+    let limit = (pixels / PIXELS_PER_WORKER).min(height).min(8);
+    if limit < 2 {
+        return false;
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(limit);
+    if workers < 2 {
+        return false;
+    }
+    let stride = width * 4;
+    let rows = height.div_ceil(workers);
+    let band = &mut output[top as usize * stride..bottom as usize * stride];
+    let run = |index: usize, chunk: &mut [u8]| {
+        let start = top as usize + index * rows;
+        let end = start + chunk.len() / stride;
+        render(start as u32, end as u32, start * stride, chunk);
+    };
+    // If spawning fails, join all workers before the caller retries serially.
+    std::thread::scope(|scope| -> std::io::Result<()> {
+        let mut chunks = band.chunks_mut(rows * stride);
+        let first = chunks.next().unwrap();
+        for (i, chunk) in chunks.enumerate() {
+            std::thread::Builder::new().spawn_scoped(scope, move || run(i + 1, chunk))?;
+        }
+        run(0, first);
+        Ok(())
+    })
+    .is_ok()
 }
 
 fn validate_cell_dimension(dimension: u32) -> Result<u32> {
@@ -434,51 +513,60 @@ impl Effect for ColourHalftone {
         });
         let image_width = dimensions.0 as usize;
 
-        for y in min_y..max_y {
-            for x in min_x..max_x {
-                let pixel_index = y as usize * image_width + x as usize;
-                if mask.coverage_bytes()[pixel_index] == 0 {
-                    continue;
-                }
-                let byte_index = pixel_index * 4;
-                let source = [
-                    input[byte_index],
-                    input[byte_index + 1],
-                    input[byte_index + 2],
-                ];
-                let x = x as f32 + 0.5;
-                let y = y as f32 + 0.5;
-                let colour = match self.mode {
-                    ColourHalftoneMode::Rgb => [0, 1, 2].map(|channel| {
-                        if source[channel] >= screens[channel].byte_threshold(x, y) {
-                            255
-                        } else {
-                            0
-                        }
-                    }),
-                    ColourHalftoneMode::Cmyk => {
-                        let channels = rgb_to_cmyk(source);
-                        // A black dot covers all other inks. Zero ink can
-                        // never reach the minimum screen threshold of one.
-                        if channels[3] >= screens[3].byte_threshold(x, y) {
-                            [0; 3]
-                        } else {
-                            let [c, m, yellow] = [0, 1, 2].map(|channel| {
-                                if channels[channel] != 0
-                                    && channels[channel] >= screens[channel].byte_threshold(x, y)
-                                {
-                                    255
-                                } else {
-                                    0
-                                }
-                            });
-                            cmyk_to_rgb([c, m, yellow, 0])
-                        }
+        let render = |start: u32, end: u32, offset: usize, output: &mut [u8]| {
+            for y in start..end {
+                for x in min_x..max_x {
+                    let pixel_index = y as usize * image_width + x as usize;
+                    if mask.coverage_bytes()[pixel_index] == 0 {
+                        continue;
                     }
-                };
-                output[byte_index..byte_index + 3].copy_from_slice(&colour);
+                    let byte_index = pixel_index * 4;
+                    let source = [
+                        input[byte_index],
+                        input[byte_index + 1],
+                        input[byte_index + 2],
+                    ];
+                    let dest = byte_index - offset;
+                    let x = x as f32 + 0.5;
+                    let y = y as f32 + 0.5;
+                    let colour = match self.mode {
+                        ColourHalftoneMode::Rgb => [0, 1, 2].map(|channel| {
+                            if source[channel] >= screens[channel].byte_threshold(x, y) {
+                                255
+                            } else {
+                                0
+                            }
+                        }),
+                        ColourHalftoneMode::Cmyk => {
+                            let channels = rgb_to_cmyk(source);
+                            // A black dot covers all other inks. Zero ink can
+                            // never reach the minimum screen threshold of one.
+                            if channels[3] >= screens[3].byte_threshold(x, y) {
+                                [0; 3]
+                            } else {
+                                let [c, m, yellow] = [0, 1, 2].map(|channel| {
+                                    if channels[channel] != 0
+                                        && channels[channel]
+                                            >= screens[channel].byte_threshold(x, y)
+                                    {
+                                        255
+                                    } else {
+                                        0
+                                    }
+                                });
+                                cmyk_to_rgb([c, m, yellow, 0])
+                            }
+                        }
+                    };
+                    output[dest..dest + 3].copy_from_slice(&colour);
+                }
             }
+        };
+        #[cfg(feature = "parallel")]
+        if render_parallel(output, image_width, (min_x, min_y, max_x, max_y), &render) {
+            return Ok(());
         }
+        render(min_y, max_y, 0, output);
         Ok(())
     }
 }

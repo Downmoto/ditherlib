@@ -179,6 +179,7 @@ impl Effect for NoiseDither {
         dimensions: (u32, u32),
         mask: &Mask,
     ) -> Result<()> {
+        let nearest = self.palette.pixel_matcher();
         quantise_cells(
             input,
             output,
@@ -195,7 +196,7 @@ impl Effect for NoiseDither {
                     adjustment * i32::from(self.strength) / i32::from(THRESHOLD_STRENGTH_SCALE);
                 let colour =
                     colour.map(|channel| (i32::from(channel) + adjustment).clamp(0, 255) as u8);
-                self.palette.nearest_colour(colour)
+                nearest(colour)
             },
         );
         Ok(())

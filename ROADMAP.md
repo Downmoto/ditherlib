@@ -49,10 +49,14 @@ baseline when comparing results on another machine.
 
 ### P2 · Follow-up experiments
 
-- [ ] Profile diffusion inner loops across kernel sizes and both scan orders.
-- [ ] Evaluate SIMD for palette distances and screen calculations.
-- [ ] Measure optional parallel processing on independent rows, including
-  scheduling costs on small images. Preserve a portable serial path.
+- [x] **Diffusion.** Benchmark all 14 presets in both scan orders and keep
+  only the rows that can still receive error for fully covered 1×1 grids.
+- [x] **SIMD.** Batch RGB palette distances for compiler vectorisation.
+  Keep scalar screen calculations after measuring slower batched variants.
+  Reuse exact repeating tiles for small, unrotated, power-of-two cells
+  with zero phase.
+- [x] **Parallel processing.** Offer opt-in parallel rows for large halftone
+  selections. Keep small selections and the default build serial.
 
 ### Public API clarity
 

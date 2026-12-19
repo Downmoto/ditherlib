@@ -494,6 +494,23 @@ fn halftone(criterion: &mut Criterion) {
 }
 
 fn colour_halftone(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("halftone_rows");
+    let source = fixture((512, 512));
+    let rgb = ColourHalftone::new(ColourHalftoneMode::Rgb, HalftoneShape::Circle);
+    let cmyk = ColourHalftone::new(ColourHalftoneMode::Cmyk, HalftoneShape::Circle);
+    let mono = Halftone::new(Palette::black_and_white(), HalftoneShape::Circle);
+    bench_effect(&mut group, "rgb_512", &source, &rgb, &Selection::All);
+    bench_effect(&mut group, "cmyk_512", &source, &cmyk, &Selection::All);
+    bench_effect(&mut group, "mono_512", &source, &mono, &Selection::All);
+    bench_effect(
+        &mut group,
+        "rgb_1024",
+        &fixture((1024, 1024)),
+        &rgb,
+        &Selection::All,
+    );
+    group.finish();
+
     let effects = [
         ("rgb", ColourHalftoneMode::Rgb),
         ("cmyk", ColourHalftoneMode::Cmyk),
@@ -618,6 +635,17 @@ fn error_diffusion(criterion: &mut Criterion) {
             )
         })
         .collect::<Vec<_>>();
+    let serpentine = DIFFUSION_ALGORITHMS
+        .into_iter()
+        .map(|(name, algorithm)| {
+            boxed(
+                name,
+                ErrorDiffusion::new(Palette::black_and_white(), algorithm)
+                    .with_scan(DiffusionScan::Serpentine),
+            )
+        })
+        .collect();
+    bench_effect_matrix(criterion, "error_diffusion_serpentine", serpentine);
     let custom = DiffusionKernel::new(
         [
             DiffusionTap::new(1, 0, 7),

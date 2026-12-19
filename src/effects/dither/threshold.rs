@@ -102,14 +102,25 @@ impl Effect for Threshold {
         dimensions: (u32, u32),
         mask: &Mask,
     ) -> Result<()> {
-        quantise_cells(
-            input,
-            output,
-            dimensions,
-            mask,
-            self.grid,
-            |colour, _, _| self.palette.nearest_colour(colour),
-        );
+        if let Some(batch) = self.palette.batched_rgb() {
+            quantise_cells(
+                input,
+                output,
+                dimensions,
+                mask,
+                self.grid,
+                |colour, _, _| batch(colour),
+            );
+        } else {
+            quantise_cells(
+                input,
+                output,
+                dimensions,
+                mask,
+                self.grid,
+                |colour, _, _| self.palette.match_colour::<false>(colour),
+            );
+        }
         Ok(())
     }
 }
