@@ -26,72 +26,9 @@ impl Threshold {
         &self.palette
     }
 
-    /// Sets the logical pixel width.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when `width` is zero.
-    pub fn with_pixel_width(mut self, width: u32) -> Result<Self> {
-        self.grid = self.grid.with_width(width)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel width.
-    pub const fn pixel_width(&self) -> u32 {
-        self.grid.width()
-    }
-
-    /// Sets the logical pixel height.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when `height` is zero.
-    pub fn with_pixel_height(mut self, height: u32) -> Result<Self> {
-        self.grid = self.grid.with_height(height)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel height.
-    pub const fn pixel_height(&self) -> u32 {
-        self.grid.height()
-    }
-
-    /// Sets the logical pixel width and height.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when either dimension is zero.
-    pub fn with_pixel_size(mut self, width: u32, height: u32) -> Result<Self> {
-        self.grid = self.grid.with_size(width, height)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel dimensions as `(width, height)`.
-    pub const fn pixel_size(&self) -> (u32, u32) {
-        self.grid.size()
-    }
-
-    /// Offsets the logical pixel grid in image pixels.
-    pub const fn with_grid_offset(mut self, x: i32, y: i32) -> Self {
-        self.grid = self.grid.with_offset(x, y);
-        self
-    }
-
-    /// Returns the logical pixel grid offset as `(x, y)` image pixels.
-    pub const fn grid_offset(&self) -> (i32, i32) {
-        self.grid.offset()
-    }
-
-    /// Selects the source-colour sampling used for each logical pixel.
-    pub const fn with_sampling(mut self, sampling: SamplingMode) -> Self {
-        self.grid = self.grid.with_sampling(sampling);
-        self
-    }
-
-    /// Returns the source-colour sampling mode.
-    pub const fn sampling(&self) -> SamplingMode {
-        self.grid.sampling()
-    }
+    super::cells::pixel_grid_methods!(
+        "At 1×1 offsets have no effect. Moving by whole cells preserves the boundaries and output."
+    );
 }
 
 impl Effect for Threshold {
@@ -364,72 +301,9 @@ impl OrderedDither {
         &self.map
     }
 
-    /// Sets the logical pixel width.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when `width` is zero.
-    pub fn with_pixel_width(mut self, width: u32) -> Result<Self> {
-        self.grid = self.grid.with_width(width)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel width.
-    pub const fn pixel_width(&self) -> u32 {
-        self.grid.width()
-    }
-
-    /// Sets the logical pixel height.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when `height` is zero.
-    pub fn with_pixel_height(mut self, height: u32) -> Result<Self> {
-        self.grid = self.grid.with_height(height)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel height.
-    pub const fn pixel_height(&self) -> u32 {
-        self.grid.height()
-    }
-
-    /// Sets the logical pixel width and height.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when either dimension is zero.
-    pub fn with_pixel_size(mut self, width: u32, height: u32) -> Result<Self> {
-        self.grid = self.grid.with_size(width, height)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel dimensions as `(width, height)`.
-    pub const fn pixel_size(&self) -> (u32, u32) {
-        self.grid.size()
-    }
-
-    /// Offsets the logical pixel grid in image pixels.
-    pub const fn with_grid_offset(mut self, x: i32, y: i32) -> Self {
-        self.grid = self.grid.with_offset(x, y);
-        self
-    }
-
-    /// Returns the logical pixel grid offset as `(x, y)` image pixels.
-    pub const fn grid_offset(&self) -> (i32, i32) {
-        self.grid.offset()
-    }
-
-    /// Selects the source-colour sampling used for each logical pixel.
-    pub const fn with_sampling(mut self, sampling: SamplingMode) -> Self {
-        self.grid = self.grid.with_sampling(sampling);
-        self
-    }
-
-    /// Returns the source-colour sampling mode.
-    pub const fn sampling(&self) -> SamplingMode {
-        self.grid.sampling()
-    }
+    super::cells::pixel_grid_methods!(
+        "This moves cell boundaries. [`Self::with_offset`] shifts the map in logical pixels instead."
+    );
 
     /// Sets the strength of the threshold adjustment.
     ///
@@ -456,7 +330,11 @@ impl OrderedDither {
         f32::from(self.strength) / f32::from(THRESHOLD_STRENGTH_SCALE)
     }
 
-    /// Offsets the map by logical pixels along the x and y axes.
+    /// Shifts the map in logical pixels while keeping cell boundaries fixed.
+    ///
+    /// With 4×4 cells, `with_offset(1, 0)` moves the pattern four image
+    /// pixels right. [`Self::with_grid_offset`] uses image pixels. The map
+    /// repeats at its rotated width and height in logical pixels.
     pub const fn with_offset(mut self, x: i32, y: i32) -> Self {
         self.offset = (x, y);
         self

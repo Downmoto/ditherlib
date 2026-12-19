@@ -14,7 +14,8 @@ pub enum HalftoneShape {
     Diamond,
     /// Elliptical dots that follow the cell aspect ratio.
     Ellipse,
-    /// Parallel lines.
+    /// Parallel lines. Only the rotated screen y coordinate determines
+    /// the threshold. Changing the x phase or x channel offset has no effect.
     Line,
     /// Perpendicular lines forming crosses.
     Cross,
@@ -107,6 +108,7 @@ impl Halftone {
     }
 
     /// Sets the screen phase in pixels along its rotated axes.
+    /// [`HalftoneShape::Line`] ignores the x component.
     pub fn with_phase(mut self, x: f32, y: f32) -> Result<Self> {
         if !x.is_finite() || !y.is_finite() {
             return Err(DitherError::new(
@@ -467,6 +469,7 @@ impl ColourHalftone {
     }
 
     /// Sets one channel's screen offset in pixels along its rotated axes.
+    /// [`HalftoneShape::Line`] ignores the x component.
     ///
     /// # Errors
     ///

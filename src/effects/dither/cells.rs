@@ -5,6 +5,9 @@ use crate::{DitherError, ErrorKind, Mask, Result};
 const SMALL_CELL_PIXELS: usize = 16;
 
 /// The source-colour sampling used for each logical pixel.
+///
+/// At 1×1 all modes sample the same pixel. Larger cells sample only the
+/// selected part of the cell inside the image.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SamplingMode {
@@ -100,6 +103,86 @@ impl PixelGrid {
         )
     }
 }
+
+// Keep the 1.0 methods inherent so callers need no trait imports.
+macro_rules! pixel_grid_methods {
+    ($offset_note:literal) => {
+        /// Sets the logical pixel width.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`crate::ErrorKind::InvalidParameter`] when `width` is zero.
+        pub fn with_pixel_width(mut self, width: u32) -> Result<Self> {
+            self.grid = self.grid.with_width(width)?;
+            Ok(self)
+        }
+
+        /// Returns the logical pixel width.
+        pub const fn pixel_width(&self) -> u32 {
+            self.grid.width()
+        }
+
+        /// Sets the logical pixel height.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`crate::ErrorKind::InvalidParameter`] when `height` is zero.
+        pub fn with_pixel_height(mut self, height: u32) -> Result<Self> {
+            self.grid = self.grid.with_height(height)?;
+            Ok(self)
+        }
+
+        /// Returns the logical pixel height.
+        pub const fn pixel_height(&self) -> u32 {
+            self.grid.height()
+        }
+
+        /// Sets the cell dimensions in image pixels. The default is 1×1.
+        ///
+        /// Each cell contributes one sampled colour. Edge cells use only the
+        /// selected portion inside the image.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`crate::ErrorKind::InvalidParameter`] when either dimension is zero.
+        pub fn with_pixel_size(mut self, width: u32, height: u32) -> Result<Self> {
+            self.grid = self.grid.with_size(width, height)?;
+            Ok(self)
+        }
+
+        /// Returns the logical pixel dimensions as `(width, height)`.
+        pub const fn pixel_size(&self) -> (u32, u32) {
+            self.grid.size()
+        }
+
+        /// Moves the grid origin in image pixels. Positive values move it
+        /// right and down. Negative values move it left and up.
+        ///
+        #[doc = $offset_note]
+        pub const fn with_grid_offset(mut self, x: i32, y: i32) -> Self {
+            self.grid = self.grid.with_offset(x, y);
+            self
+        }
+
+        /// Returns the logical pixel grid offset as `(x, y)` image pixels.
+        pub const fn grid_offset(&self) -> (i32, i32) {
+            self.grid.offset()
+        }
+
+        /// Selects how each logical pixel samples the source. At 1×1 all
+        /// modes use the same source pixel and produce identical output.
+        pub const fn with_sampling(mut self, sampling: SamplingMode) -> Self {
+            self.grid = self.grid.with_sampling(sampling);
+            self
+        }
+
+        /// Returns the source-colour sampling mode.
+        pub const fn sampling(&self) -> SamplingMode {
+            self.grid.sampling()
+        }
+    };
+}
+pub(super) use pixel_grid_methods;
 
 pub(super) fn quantise_cells(
     input: &[u8],
