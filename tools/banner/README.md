@@ -8,10 +8,10 @@ From the repository root, run:
 
 ```sh
 cargo run --release --locked --manifest-path tools/banner/Cargo.toml -- \
-  --version 1.0.0 \
-  --input assets/samurai.jpg \
-  --output assets/ditherlib_banner_v1.0.0.png \
-  --focus-y 0.30
+  --version 1.1.0 \
+  --input assets/tree_frog.jpg \
+  --output assets/ditherlib_banner_v1.1.0.png \
+  --focus-y 0.54
 ```
 
 `--focus-x` and `--focus-y` select the focal point of the source image using

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+
+- Added an opt-in `parallel` feature for large monochrome, RGB and CMYK
+  halftones. The default build remains serial.
+- Added tested examples showing how grid offsets, ordered map offsets and
+  sampling affect output. All 1.0 methods remain available.
+
+### Performance
+
+- Accelerated dominant colour sampling, palette matching, source palette
+  reduction and polygon selections. On the local 128×128 fixture, ordered
+  dominant colour sampling with 4×4 cells fell from 967 µs to 111 µs.
+- Reduced work on rectangular Riemersma traversals and reused repeating
+  halftone tiles. Riemersma fell from 49.52 ms to 27.82 ms at 1024×1024.
+- Reduced working memory for fully covered, default 1×1 diffusion.
+  Floyd-Steinberg fell from 23.29 ms to 17.65 ms at 1024×1024.
+- At 1024×1024, enabling `parallel` reduced CMYK rendering time from
+  27.17 ms to 6.94 ms. Small monochrome renders took 17 to 18% longer
+  with the feature enabled. Two serial cases, RGB and negative-phase
+  monochrome, took about 3% longer in the final optimisation pass.
+
+These local measurements compare individual optimisation passes. See
+[benchmark results](BENCHMARKS.md) for fixtures and comparison methods.
+The 1.1.0 implementation matched 1.0.0 byte for byte across all 314
+benchmark cases and 690 additional renders.
+
 ## 1.0.0
 
 ### Added
