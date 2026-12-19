@@ -21,6 +21,7 @@ effects in an ordered pipeline when one pass is not enough.
 - [Selections](#selections)
 - [Pipelines](#pipelines)
 - [Codec features](#codec-features)
+- [Parallel halftoning](#parallel-halftoning)
 - [Examples](#examples)
 - [Benchmarks](#benchmarks)
 - [Minimum supported Rust version](#minimum-supported-rust-version)
@@ -173,10 +174,26 @@ codecs:
 ditherlib = { version = "1", default-features = false, features = ["png", "webp"] }
 ```
 
-Available features are `avif`, `bmp`, `dds`, `exr`, `ff`, `gif`, `hdr`, `ico`,
+Available codec features are `avif`, `bmp`, `dds`, `exr`, `ff`, `gif`, `hdr`, `ico`,
 `jpeg`, `png`, `pnm`, `qoi`, `tga`, `tiff`, and `webp`. Processing algorithms
 compile without codec features when images are supplied through
 `SourceImage::from_rgba8`.
+
+## Parallel halftoning
+
+Enable the optional `parallel` Cargo feature to render large `Halftone` and
+`ColourHalftone` selections across up to eight threads, including the calling
+thread. Try the example from a checkout.
+
+```sh
+cargo run --release --features parallel --example halftone -- input.jpg output
+```
+
+The default build runs serially. With `parallel` enabled, selections whose
+bounding boxes cover fewer than 131,072 pixels still run serially, as do
+single-row selections and systems with only one available thread. Each
+thread uses the original image coordinates, preserving the screen pattern
+across row boundaries.
 
 ## Examples
 

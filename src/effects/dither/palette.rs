@@ -310,17 +310,44 @@ impl Palette {
     /// are equally close, the earlier palette entry wins.
     #[inline]
     pub fn nearest_colour(&self, colour: [u8; 3]) -> [u8; 3] {
-        if self.colour_space == ColourSpace::Rgb
+        self.match_colour::<true>(colour)
+    }
+
+    // Screen and noise effects can check the palette once per render.
+    pub(super) fn pixel_matcher(&self) -> impl Fn([u8; 3]) -> [u8; 3] + '_ {
+        let binary = self.colour_space == ColourSpace::Rgb
             && self.matching_mode == PaletteMatchMode::Colour
-            && self.colours.as_ref() == [[0, 0, 0], [255, 255, 255]]
-        {
-            // The squared distances cross at an RGB sum of 382.5.
-            let sum = u16::from(colour[0]) + u16::from(colour[1]) + u16::from(colour[2]);
-            return [if sum >= 383 { 255 } else { 0 }; 3];
+            && self.colours.as_ref() == [[0; 3], [255; 3]];
+        move |colour| {
+            if binary {
+                black_and_white(colour)
+            } else {
+                self.nearest_colour(colour)
+            }
         }
+    }
+
+    // Threshold can choose the matcher once per render. Source palettes
+    // with a membership index still benefit from the exact-match shortcut.
+    pub(super) fn batched_rgb(&self) -> Option<impl Fn([u8; 3]) -> [u8; 3] + '_> {
+        (self.colour_space == ColourSpace::Rgb
+            && self.matching_mode == PaletteMatchMode::Colour
+            && self.exact_colours.is_none()
+            && BATCH_SIZES.contains(&self.colours.len()))
+        .then_some(|colour| nearest_rgb(&self.colours, colour))
+    }
+
+    #[inline]
+    pub(super) fn match_colour<const BATCH: bool>(&self, colour: [u8; 3]) -> [u8; 3] {
         if self.colour_space == ColourSpace::Rgb && self.matching_mode == PaletteMatchMode::Colour {
+            if self.colours.as_ref() == [[0; 3], [255; 3]] {
+                return black_and_white(colour);
+            }
             if self.contains_exact(colour) {
                 return colour;
+            }
+            if BATCH && BATCH_SIZES.contains(&self.colours.len()) {
+                return nearest_rgb(&self.colours, colour);
             }
             return *self
                 .colours
@@ -548,6 +575,39 @@ fn reduce_colours(mut colours: Vec<SourceColour>, limit: usize) -> Box<[[u8; 3]]
         .into_iter()
         .map(|(_, colour)| colour)
         .collect()
+}
+
+fn black_and_white(colour: [u8; 3]) -> [u8; 3] {
+    // The squared distances cross at an RGB sum of 382.5.
+    let sum = u16::from(colour[0]) + u16::from(colour[1]) + u16::from(colour[2]);
+    [if sum >= 383 { 255 } else { 0 }; 3]
+}
+
+// Squared RGB distance fits in 18 bits. Append the palette index to
+// preserve first-entry ties while comparing eight independent lanes.
+const BATCH_SIZES: std::ops::RangeInclusive<usize> = 16..=16_384;
+
+fn nearest_rgb(entries: &[[u8; 3]], colour: [u8; 3]) -> [u8; 3] {
+    // CGA and PICO-8 need only four index bits and a single reduction.
+    if let Ok(entries) = <&[[u8; 3]; 16]>::try_from(entries) {
+        let scores: [u32; 16] =
+            std::array::from_fn(|i| (colour_distance(colour, entries[i]) << 4) | i as u32);
+        return entries[(scores.into_iter().min().unwrap() & 15) as usize];
+    }
+    let (groups, tail) = entries.as_chunks::<8>();
+    let mut best = [u32::MAX; 8];
+    for (i, group) in groups.iter().enumerate() {
+        for lane in 0..8 {
+            let distance = colour_distance(colour, group[lane]);
+            best[lane] = best[lane].min((distance << 14) | (i * 8 + lane) as u32);
+        }
+    }
+    let mut score = best.into_iter().min().unwrap();
+    for (i, &candidate) in tail.iter().enumerate() {
+        score =
+            score.min((colour_distance(colour, candidate) << 14) | (groups.len() * 8 + i) as u32);
+    }
+    entries[(score & 0x3fff) as usize]
 }
 
 // Distances are non-negative and finite. Strict comparison preserves the

@@ -1123,6 +1123,31 @@ fn halftone_shapes_render_to_the_palette_at_image_edges_and_preserve_alpha() {
 }
 
 #[test]
+fn repeating_screens_match_direct_evaluation_across_partial_tiles() {
+    let image = source(39, 23, &[[101, 140, 167, 73]; 39 * 23]);
+    let mut renderer = Renderer::new();
+    for shape in [
+        HalftoneShape::Circle,
+        HalftoneShape::Square,
+        HalftoneShape::Diamond,
+        HalftoneShape::Ellipse,
+        HalftoneShape::Line,
+        HalftoneShape::Cross,
+    ] {
+        let effect = Halftone::new(Palette::pico_8(), shape)
+            .with_cell_size(8, 4)
+            .unwrap()
+            .with_scale(0.83)
+            .unwrap();
+        let tiled = renderer.render(&image, &effect, &Selection::All).unwrap();
+        // A full-period phase shift forces direct sampling at equivalent positions.
+        let shifted = effect.with_phase(8.0, -4.0).unwrap();
+        let direct = renderer.render(&image, &shifted, &Selection::All).unwrap();
+        assert_eq!(tiled.rgba8_bytes(), direct.rgba8_bytes(), "{shape:?}");
+    }
+}
+
+#[test]
 fn halftone_transformations_stay_anchored_across_selections() {
     let source = source(12, 8, &[[120, 140, 160, 73]; 96]);
     let effect = Halftone::new(Palette::monochrome(Colour::RED), HalftoneShape::Cross)
@@ -2130,6 +2155,59 @@ fn error_diffusion_operates_between_logical_pixels() {
     }
 }
 
+const PRESETS: [DiffusionAlgorithm; 14] = [
+    DiffusionAlgorithm::FloydSteinberg,
+    DiffusionAlgorithm::Atkinson,
+    DiffusionAlgorithm::JarvisJudiceNinke,
+    DiffusionAlgorithm::Stucki,
+    DiffusionAlgorithm::Burkes,
+    DiffusionAlgorithm::Sierra,
+    DiffusionAlgorithm::TwoRowSierra,
+    DiffusionAlgorithm::SierraLite,
+    DiffusionAlgorithm::FalseFloydSteinberg,
+    DiffusionAlgorithm::Fan,
+    DiffusionAlgorithm::ShiauFan,
+    DiffusionAlgorithm::ShiauFan2,
+    DiffusionAlgorithm::StevensonArce,
+    DiffusionAlgorithm::TwoDimensionalKnuth,
+];
+
+#[test]
+fn rolling_rows_match_full_buffer_diffusion_for_every_preset() {
+    for (w, h) in [(1, 11), (2, 1), (3, 5), (17, 13)] {
+        let pixels: Vec<_> = (0..w * h)
+            .map(|i| [(i * 13) as u8, (i * 29) as u8, (i * 77) as u8, i as u8])
+            .collect();
+        let image = source(w, h, &pixels);
+        let partial = Selection::Mask(
+            Mask::new(w, h, (0..w * h).map(|i| (i % 255 + 1) as u8).collect()).unwrap(),
+        );
+        let mut renderer = Renderer::new();
+        for preset in PRESETS {
+            let kernel = preset.kernel();
+            // Rebuilding a preset as a custom kernel selects the full-buffer path.
+            let custom = DiffusionKernel::new(kernel.taps(), kernel.divisor()).unwrap();
+            for scan in [DiffusionScan::Raster, DiffusionScan::Serpentine] {
+                for selection in [&Selection::All, &partial] {
+                    let mut render = |k| {
+                        let effect = ErrorDiffusion::new(Palette::pico_8(), k)
+                            .with_scan(scan)
+                            .with_grid_offset(-1, 3);
+                        renderer.render(&image, &effect, selection).unwrap()
+                    };
+                    let reference = render(custom.clone());
+                    let actual = render(kernel.clone());
+                    assert_eq!(
+                        actual.rgba8_bytes(),
+                        reference.rgba8_bytes(),
+                        "{preset:?} {scan:?} {w}x{h}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn supports_every_diffusion_algorithm_and_configuration() {
     let pixels = (0..35)
@@ -2143,24 +2221,7 @@ fn supports_every_diffusion_algorithm_and_configuration() {
         })
         .collect::<Vec<_>>();
     let source = source(7, 5, &pixels);
-    let algorithms = [
-        DiffusionAlgorithm::FloydSteinberg,
-        DiffusionAlgorithm::Atkinson,
-        DiffusionAlgorithm::JarvisJudiceNinke,
-        DiffusionAlgorithm::Stucki,
-        DiffusionAlgorithm::Burkes,
-        DiffusionAlgorithm::Sierra,
-        DiffusionAlgorithm::TwoRowSierra,
-        DiffusionAlgorithm::SierraLite,
-        DiffusionAlgorithm::FalseFloydSteinberg,
-        DiffusionAlgorithm::Fan,
-        DiffusionAlgorithm::ShiauFan,
-        DiffusionAlgorithm::ShiauFan2,
-        DiffusionAlgorithm::StevensonArce,
-        DiffusionAlgorithm::TwoDimensionalKnuth,
-    ];
-
-    for algorithm in algorithms {
+    for algorithm in PRESETS {
         let effect = ErrorDiffusion::new(Palette::black_and_white(), algorithm)
             .with_scan(DiffusionScan::Serpentine)
             .with_pixel_size(2, 2)
@@ -2322,4 +2383,57 @@ fn luminance_diffusion_matches_fractional_rgb_with_a_default_palette() {
         result.rgba8_bytes(),
         &[126, 37, 83, 255, 131, 118, 156, 255, 29, 43, 83, 255]
     );
+}
+
+#[test]
+fn batched_matching_preserves_palette_order_and_handles_tails() {
+    for size in [15, 16, 17, 23, 24, 25, 256, 16_384, 16_385] {
+        let mut colours = vec![[255; 3]; size];
+        colours[7] = [17, 18, 19];
+        colours[size - 1] = [19, 18, 17];
+        let palette = Palette::new(colours).unwrap();
+        assert_eq!(palette.nearest_colour([18; 3]), [17, 18, 19]);
+        assert_eq!(palette.nearest_colour([19, 18, 17]), [19, 18, 17]);
+        for colour in [[0; 3], [255; 3], [128; 3], [255, 0, 80]] {
+            assert_eq!(
+                palette.nearest_colour(colour),
+                palette.match_colour::<false>(colour)
+            );
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn halftone_stripes_match_serial_selections_at_odd_row_boundaries() {
+    let (width, height) = (523, 389);
+    let pixels: Vec<_> = (0..width * height)
+        .map(|i| [i as u8, (i * 61) as u8, (i * 7) as u8, (i * 19) as u8])
+        .collect();
+    let image = source(width, height, &pixels);
+    let mono = Halftone::new(Palette::pico_8(), HalftoneShape::Ellipse)
+        .with_angle(0.67)
+        .unwrap();
+    let rgb = ColourHalftone::new(ColourHalftoneMode::Rgb, HalftoneShape::Circle);
+    let cmyk = ColourHalftone::new(ColourHalftoneMode::Cmyk, HalftoneShape::Line);
+    let mut renderer = Renderer::new();
+    for effect in [&mono as &dyn Effect, &rgb, &cmyk] {
+        let full = renderer.render(&image, effect, &Selection::All).unwrap();
+        for (top, bottom) in [(0, 197), (197, height)] {
+            let range = (top * width * 4) as usize..(bottom * width * 4) as usize;
+            let band = Selection::Polygon(
+                Polygon::rectangle(
+                    Point::new(0., top as f32),
+                    width as f32,
+                    (bottom - top) as f32,
+                )
+                .unwrap(),
+            );
+            let serial = renderer.render(&image, effect, &band).unwrap();
+            assert_eq!(
+                serial.rgba8_bytes()[range.clone()],
+                full.rgba8_bytes()[range]
+            );
+        }
+    }
 }

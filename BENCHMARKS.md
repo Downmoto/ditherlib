@@ -50,7 +50,7 @@ backend and its optional parallel executor disabled. Each benchmark uses:
 | Measurement time | 250 ms |
 | Cargo profile | `bench` (optimised) |
 
-The intentionally short measurement window keeps all 296 cases practical for
+The intentionally short measurement window keeps all 314 cases practical for
 a complete local run. Criterion may extend a case when the requested sample
 count cannot fit in that window.
 
@@ -89,8 +89,10 @@ product of unrelated parameters.
 | `ordered_*` | Pixel size, sampling, strength, rotation, every mirroring combination, map offset, and grid offset |
 | `noise_*` | Both algorithms, pixel size, sampling, strength, seed, and grid offset |
 | `halftone_*` | Every shape, cell size, angle, phase, and scale |
+| `halftone_rows` | Monochrome, RGB and CMYK at 512×512, plus RGB at 1024×1024 |
 | `colour_halftone_*` | Both modes, every shape, cell size, scale, both CMYK presets, and angle and offset samples for every RGB and CMYK channel |
 | `error_diffusion_kernel` | Every built-in diffusion preset and a custom kernel |
+| `error_diffusion_serpentine` | All 14 built-in presets with alternating scan direction |
 | `error_diffusion_*` | Both scan modes, both error modes, pixel size, sampling, strength, error clamp, and grid offset |
 | `ostromoukhov_*` | Pixel size, sampling, and grid offset |
 | `riemersma_*` | Pixel size, sampling, history length, decay, and grid offset |
@@ -203,3 +205,76 @@ Mirroring the error history keeps each weighted read contiguous and adds
 The two builds produced identical bytes across all benchmark outputs,
 690 additional renders, 1,120 Riemersma renders, 1,000 polygon masks and
 palette reductions with varying colour frequencies and transparency.
+
+## 1.1.0 P2 results
+
+The full sweep compared 314 cases against `149593a` on an eight-thread
+Apple Silicon machine. The tables use local medians from separate 20-sample
+runs with 200 ms of warm-up and an 800 ms measurement window.
+
+### Default build
+
+| Case | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Monochrome halftone, 1024×1024 | 6.91 ms | 3.11 ms | 2.22× |
+| Monochrome line screen, 128×128 | 92.4 µs | 50.5 µs | 1.83× |
+| White noise, 128×128 | 89.9 µs | 82.0 µs | 1.10× |
+| Blue noise, 128×128 | 125.8 µs | 120.8 µs | 1.04× |
+| Floyd-Steinberg, 1024×1024 | 23.29 ms | 17.65 ms | 1.32× |
+| Floyd-Steinberg, raster, 128×128 | 379.5 µs | 280.2 µs | 1.35× |
+| Floyd-Steinberg, serpentine, 128×128 | 381.3 µs | 290.0 µs | 1.31× |
+| Jarvis-Judice-Ninke, raster, 128×128 | 719.2 µs | 309.6 µs | 2.32× |
+| Jarvis-Judice-Ninke, serpentine, 128×128 | 747.4 µs | 315.1 µs | 2.37× |
+| Stevenson-Arce, raster, 128×128 | 713.7 µs | 268.3 µs | 2.66× |
+| Stevenson-Arce, serpentine, 128×128 | 745.2 µs | 292.2 µs | 2.55× |
+| Two-dimensional Knuth, raster, 128×128 | 287.9 µs | 259.3 µs | 1.11× |
+| Two-dimensional Knuth, serpentine, 128×128 | 292.6 µs | 259.1 µs | 1.13× |
+| PICO-8, 16,384 RGB lookups | 331.3 µs | 190.6 µs | 1.74× |
+| Threshold, PICO-8, 128×128 | 240.7 µs | 203.0 µs | 1.19× |
+
+Monochrome screens can reuse a single tile when both cell dimensions are
+powers of two, the angle and phase are zero and half-pixel coordinates
+are exact. The tile holds at most 1,024 adjustments and the selection
+bounds must cover at least four times its area. Other screens use direct
+evaluation. Noise and monochrome effects check for a black-and-white
+palette once per render.
+
+The rolling buffer applies to built-in kernels at default strength, with no
+clamp, independent RGB channels, 1×1 pixels and non-zero coverage everywhere.
+At 1024×1024, Floyd-Steinberg keeps two padded error rows (24,624 bytes)
+instead of an image-sized working buffer and selection flags. More general
+configurations retain the original implementation.
+
+### Optional parallel halftoning
+
+The comparison below uses the same P2 code with the `parallel` feature off
+and on. The timings include thread creation. Run the larger fixtures with
+`cargo bench --bench benchmarks --features parallel -- halftone_rows`.
+
+| Case | Serial | Parallel feature | Speedup |
+| --- | ---: | ---: | ---: |
+| Monochrome, 64×64 | 12.3 µs | 14.6 µs | 0.85× |
+| Monochrome, 256×256 | 187.4 µs | 218.8 µs | 0.86× |
+| Monochrome, 1024×1024 | 3.11 ms | 1.15 ms | 2.71× |
+| CMYK, 64×64 | 102.6 µs | 102.0 µs | 1.01× |
+| CMYK, 256×256 | 1.77 ms | 1.77 ms | 1.00× |
+| CMYK, 1024×1024 | 27.17 ms | 6.94 ms | 3.92× |
+| Monochrome, 512×512 | 793.3 µs | 326.5 µs | 2.43× |
+| RGB, 512×512 | 6.41 ms | 1.83 ms | 3.49× |
+| CMYK, 512×512 | 6.90 ms | 2.06 ms | 3.34× |
+| RGB, 1024×1024 | 27.24 ms | 7.68 ms | 3.55× |
+
+The 64×64 and 256×256 cases use the serial path in both builds. Enabling
+the feature still increased monochrome times by 17 to 18% at those sizes.
+The default build is preferable for small monochrome renders. Batching
+four screen calculations at a time slowed monochrome rendering in trials,
+so screen calculations remain scalar.
+
+Serial RGB at 1024×1024 and monochrome with negative phase showed small
+regressions. A separate 40-sample check in reverse build order measured
+25.76 to 26.39 ms (+2.5%) and 110.3 to 113.5 µs (+2.9%), respectively.
+
+Both builds matched the baseline byte for byte on all benchmark outputs,
+4,698 additional renders and 983,040 RGB lookups. Each comparison covered
+567,950,030 bytes, including alpha, partial coverage, clipped selections,
+odd row boundaries and palette sizes that leave a partial batch.

@@ -686,7 +686,7 @@ impl Effect for ErrorDiffusion {
     }
 }
 
-/// Quantises selected logical cells without error diffusion.
+/// Shared settings for fixed-point and transformed diffusion.
 struct DiffusionParameters<'a> {
     palette: &'a Palette,
     taps: &'a [DiffusionTap],
@@ -695,6 +695,66 @@ struct DiffusionParameters<'a> {
     error_clamp: Option<u8>,
     error_mode: DiffusionErrorMode,
     custom_divisor: u32,
+}
+
+// With a preset and no gaps every pixel accepts error. Keep just the rows
+// reachable by the taps. Padding absorbs horizontal spill, and contributions
+// past the bottom go into slots that will never be read again.
+fn diffuse_pixels<const DIVISOR: i32, const SERPENTINE: bool>(
+    input: &[u8],
+    output: &mut [u8],
+    dimensions: (u32, u32),
+    palette: &Palette,
+    taps: &[DiffusionTap],
+    start_y: i64,
+) {
+    let width = dimensions.0 as usize;
+    let pad = taps
+        .iter()
+        .map(|t| t.offset_x.unsigned_abs() as usize)
+        .max()
+        .unwrap();
+    let rows = 1 + taps.iter().map(|t| t.offset_y as usize).max().unwrap();
+    let stride = width + 2 * pad;
+    let mut errors = vec![[0_i32; 3]; rows * stride];
+    let mut destinations = Vec::with_capacity(taps.len());
+    let input = input.as_chunks::<4>().0;
+    let output = output.as_chunks_mut::<4>().0;
+    for y in 0..dimensions.1 as usize {
+        let reverse = SERPENTINE && (start_y + y as i64).rem_euclid(2) != 0;
+        let row = (y % rows) * stride;
+        destinations.clear();
+        for tap in taps {
+            let target = (y + tap.offset_y as usize) % rows * stride + pad;
+            let dx = if reverse { -tap.offset_x } else { tap.offset_x };
+            destinations.push((
+                target.checked_add_signed(dx as isize).unwrap(),
+                tap.weight as i32,
+            ));
+        }
+        for col in 0..width {
+            let x = if reverse { width - 1 - col } else { col };
+            let pixel = y * width + x;
+            let source = input[pixel];
+            let incoming = errors[row + pad + x];
+            let adjusted: [i32; 3] = std::array::from_fn(|c| {
+                (i32::from(source[c]) * FIXED_SCALE + incoming[c]).clamp(0, 255 * FIXED_SCALE)
+            });
+            let colour = palette.nearest_colour(
+                adjusted.map(|value| ((value + FIXED_SCALE / 2) / FIXED_SCALE) as u8),
+            );
+            output[pixel] = [colour[0], colour[1], colour[2], source[3]];
+            let error: [i32; 3] =
+                std::array::from_fn(|c| adjusted[c] - i32::from(colour[c]) * FIXED_SCALE);
+            for &(base, weight) in &destinations {
+                let dest = &mut errors[base + x];
+                for c in 0..3 {
+                    dest[c] += error[c] * weight / DIVISOR;
+                }
+            }
+        }
+        errors[row..row + stride].fill([0; 3]);
+    }
 }
 
 /// Quantises selected logical cells and distributes errors to later cells.
@@ -717,6 +777,17 @@ fn diffuse_error<const DIVISOR: i32, const SERPENTINE: bool, const DEFAULT: bool
     let Some((min_x, min_y, max_x, max_y)) = mask.coverage_bounds() else {
         return;
     };
+    if DEFAULT && grid.size() == (1, 1) && !mask.coverage_bytes().contains(&0) {
+        diffuse_pixels::<DIVISOR, SERPENTINE>(
+            input,
+            output,
+            dimensions,
+            palette,
+            taps,
+            grid.cell_y(0),
+        );
+        return;
+    }
     let divisor = if DIVISOR == 0 {
         i64::from(custom_divisor)
     } else {
