@@ -50,7 +50,7 @@ backend and its optional parallel executor disabled. Each benchmark uses:
 | Measurement time | 250 ms |
 | Cargo profile | `bench` (optimised) |
 
-The intentionally short measurement window keeps all 286 cases practical for
+The intentionally short measurement window keeps all 289 cases practical for
 a complete local run. Criterion may extend a case when the requested sample
 count cannot fit in that window.
 
@@ -85,6 +85,7 @@ product of unrelated parameters.
 | `blur_sigma` | `0`, `2`, and `16` |
 | `threshold_*` | Pixel size, all sampling modes, and grid offsets |
 | `ordered_map` | Every built-in threshold map and a custom rectangular map |
+| `ordered_dominant_colour` | Dominant colour at 2×2, 8×8 and 16×16, complementing the 4×4 case in `ordered_sampling` |
 | `ordered_*` | Pixel size, sampling, strength, rotation, every mirroring combination, map offset, and grid offset |
 | `noise_*` | Both algorithms, pixel size, sampling, strength, seed, and grid offset |
 | `halftone_*` | Every shape, cell size, angle, phase, and scale |
@@ -147,3 +148,26 @@ remain stable. Very small effects at `1x1` may be dominated by output allocation
 and buffer copies, while large cells can reduce the amount of per-cell work.
 Review the measurement boundary before moving setup into a timed closure or
 adding new fixture construction.
+
+## 1.1.0 P0 results
+
+These local medians compare the library at `10b7aed` with the P0 changes.
+Both builds ran the same fixtures. After the full sweep, 21 cases were
+repeated with 20 samples, a 200 ms warm-up and an 800 ms measurement window.
+The table uses those longer runs.
+
+| Case | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| CMYK halftone, 1024×1024 | 99.65 ms | 27.25 ms | 3.66× |
+| Monochrome halftone, 1024×1024 | 24.93 ms | 7.00 ms | 3.56× |
+| Ordered dominant colour, 4×4 pixels | 967 µs | 111 µs | 8.74× |
+| Ordered dominant colour, 8×8 pixels | 921 µs | 286 µs | 3.22× |
+| Ordered dominant colour, 16×16 pixels | 887 µs | 289 µs | 3.07× |
+| PICO-8, Oklab colour | 2,813 µs | 692 µs | 4.06× |
+| PICO-8, linear RGB colour | 2,048 µs | 231 µs | 8.85× |
+| PICO-8, RGB luminance | 1,545 µs | 216 µs | 7.16× |
+
+The output comparison covered all 289 benchmark cases and 690 additional
+renders, including a 2250×4000 photograph, masks, polygons, partial cells,
+rotated screens and pipelines. The two builds produced identical bytes for
+all compared outputs.

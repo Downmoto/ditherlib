@@ -2,6 +2,8 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use crate::{DitherError, ErrorKind, Mask, Result};
 
+const SMALL_CELL_PIXELS: usize = 16;
+
 /// The source-colour sampling used for each logical pixel.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -140,10 +142,11 @@ pub(super) fn quantise_cells(
         return;
     }
 
+    let mut sample = cell_sampler(input, mask, image_width, grid.sampling());
     for cell_y in grid.cell_y(min_y)..=grid.cell_y(max_y - 1) {
         for cell_x in grid.cell_x(min_x)..=grid.cell_x(max_x - 1) {
             let bounds = cell_bounds(grid, cell_x, cell_y, dimensions);
-            if let Some(colour) = sample_cell(input, mask, image_width, bounds, grid.sampling()) {
+            if let Some(colour) = sample(bounds) {
                 let colour = quantise(colour, cell_x, cell_y);
                 write_cell(input, output, mask, image_width, bounds, colour);
             }
@@ -167,13 +170,25 @@ pub(super) fn cell_bounds(
     )
 }
 
-/// Samples selected RGB values within an image-clipped logical pixel.
-pub(super) fn sample_cell(
+/// Reuse the colour counts across cells of a single render. The map stays
+/// unallocated for small cells and for all other sampling modes.
+pub(super) fn cell_sampler<'a>(
+    input: &'a [u8],
+    mask: &'a Mask,
+    image_width: usize,
+    sampling: SamplingMode,
+) -> impl FnMut((u32, u32, u32, u32)) -> Option<[u8; 3]> + 'a {
+    let mut counts = HashMap::new();
+    move |bounds| sample_cell(input, mask, image_width, bounds, sampling, &mut counts)
+}
+
+fn sample_cell(
     input: &[u8],
     mask: &Mask,
     image_width: usize,
     bounds: (u32, u32, u32, u32),
     sampling: SamplingMode,
+    coverage_by_colour: &mut HashMap<[u8; 3], (u64, usize)>,
 ) -> Option<[u8; 3]> {
     match sampling {
         SamplingMode::Average => {
@@ -225,7 +240,11 @@ pub(super) fn sample_cell(
             sample
         }
         SamplingMode::DominantColour => {
-            let mut coverage_by_colour = HashMap::<[u8; 3], (u64, usize)>::new();
+            let area = u64::from(bounds.2 - bounds.0) * u64::from(bounds.3 - bounds.1);
+            if area <= SMALL_CELL_PIXELS as u64 {
+                return dominant_small_cell(input, mask, image_width, bounds);
+            }
+            coverage_by_colour.clear();
             let mut sample = None;
             let mut greatest_coverage = 0;
             let mut earliest = usize::MAX;
@@ -253,6 +272,40 @@ pub(super) fn sample_cell(
             sample
         }
     }
+}
+
+// For up to 16 pixels a linear search avoids a heap allocation per cell.
+// Entries stay in encounter order, so the first colour wins equal totals.
+fn dominant_small_cell(
+    input: &[u8],
+    mask: &Mask,
+    image_width: usize,
+    bounds: (u32, u32, u32, u32),
+) -> Option<[u8; 3]> {
+    let mut colours = [[0; 3]; SMALL_CELL_PIXELS];
+    let mut totals = [0_u16; SMALL_CELL_PIXELS];
+    let mut len = 0;
+    for_each_selected(
+        input,
+        mask,
+        image_width,
+        bounds,
+        |_, _, colour, coverage| {
+            let index = colours[..len]
+                .iter()
+                .position(|&c| c == colour)
+                .unwrap_or_else(|| {
+                    colours[len] = colour;
+                    len += 1;
+                    len - 1
+                });
+            totals[index] += u16::from(coverage);
+        },
+    );
+    (0..len)
+        .rev()
+        .max_by_key(|&i| totals[i])
+        .map(|i| colours[i])
 }
 
 fn for_each_selected(

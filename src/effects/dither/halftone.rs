@@ -141,19 +141,6 @@ impl Halftone {
     pub const fn scale(&self) -> f32 {
         self.scale
     }
-
-    fn threshold(&self, x: f32, y: f32) -> f32 {
-        halftone_threshold(
-            self.shape,
-            self.cell_width,
-            self.cell_height,
-            self.angle,
-            self.phase,
-            self.scale,
-            x,
-            y,
-        )
-    }
 }
 
 impl Effect for Halftone {
@@ -167,6 +154,14 @@ impl Effect for Halftone {
         let Some((min_x, min_y, max_x, max_y)) = mask.coverage_bounds() else {
             return Ok(());
         };
+        let screen = Screen::new(
+            self.shape,
+            self.cell_width,
+            self.cell_height,
+            self.angle,
+            self.phase,
+            self.scale,
+        );
         let image_width = dimensions.0 as usize;
 
         for y in min_y..max_y {
@@ -176,8 +171,8 @@ impl Effect for Halftone {
                     continue;
                 }
                 let byte_index = pixel_index * 4;
-                let adjustment =
-                    ((self.threshold(x as f32 + 0.5, y as f32 + 0.5) - 0.5) * 255.0).round() as i32;
+                let adjustment = ((screen.threshold(x as f32 + 0.5, y as f32 + 0.5) - 0.5) * 255.0)
+                    .round() as i32;
                 let colour = [
                     input[byte_index],
                     input[byte_index + 1],
@@ -414,22 +409,6 @@ impl ColourHalftone {
     pub fn channel_offset(&self, channel: HalftoneChannel) -> Option<(f32, f32)> {
         channel_index(self.mode, channel).map(|index| self.screens[index].offset)
     }
-
-    fn threshold(&self, screen: usize, x: f32, y: f32) -> u8 {
-        let screen = self.screens[screen];
-        ((halftone_threshold(
-            self.shape,
-            self.cell_width,
-            self.cell_height,
-            screen.angle,
-            screen.offset,
-            self.scale,
-            x,
-            y,
-        ) * 254.0)
-            .round() as u8)
-            .saturating_add(1)
-    }
 }
 
 impl Effect for ColourHalftone {
@@ -443,6 +422,16 @@ impl Effect for ColourHalftone {
         let Some((min_x, min_y, max_x, max_y)) = mask.coverage_bounds() else {
             return Ok(());
         };
+        let screens = self.screens.map(|channel| {
+            Screen::new(
+                self.shape,
+                self.cell_width,
+                self.cell_height,
+                channel.angle,
+                channel.offset,
+                self.scale,
+            )
+        });
         let image_width = dimensions.0 as usize;
 
         for y in min_y..max_y {
@@ -461,7 +450,7 @@ impl Effect for ColourHalftone {
                 let y = y as f32 + 0.5;
                 let colour = match self.mode {
                     ColourHalftoneMode::Rgb => [0, 1, 2].map(|channel| {
-                        if source[channel] >= self.threshold(channel, x, y) {
+                        if source[channel] >= screens[channel].byte_threshold(x, y) {
                             255
                         } else {
                             0
@@ -469,14 +458,22 @@ impl Effect for ColourHalftone {
                     }),
                     ColourHalftoneMode::Cmyk => {
                         let channels = rgb_to_cmyk(source);
-                        let screened = std::array::from_fn(|channel| {
-                            if channels[channel] >= self.threshold(channel, x, y) {
-                                255
-                            } else {
-                                0
-                            }
-                        });
-                        cmyk_to_rgb(screened)
+                        // A black dot covers all other inks. Zero ink can
+                        // never reach the minimum screen threshold of one.
+                        if channels[3] >= screens[3].byte_threshold(x, y) {
+                            [0; 3]
+                        } else {
+                            let [c, m, yellow] = [0, 1, 2].map(|channel| {
+                                if channels[channel] != 0
+                                    && channels[channel] >= screens[channel].byte_threshold(x, y)
+                                {
+                                    255
+                                } else {
+                                    0
+                                }
+                            });
+                            cmyk_to_rgb([c, m, yellow, 0])
+                        }
                     }
                 };
                 output[byte_index..byte_index + 3].copy_from_slice(&colour);
@@ -541,36 +538,111 @@ pub(super) fn cmyk_to_rgb([cyan, magenta, yellow, black]: [u8; 4]) -> [u8; 3] {
     [cyan, magenta, yellow].map(|channel| 255_u8.saturating_sub(channel).saturating_sub(black))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn halftone_threshold(
+struct Screen {
     shape: HalftoneShape,
-    cell_width: u32,
-    cell_height: u32,
-    angle: f32,
+    width: f32,
+    height: f32,
+    sin: f32,
+    cos: f32,
     phase: (f32, f32),
     scale: f32,
-    x: f32,
-    y: f32,
-) -> f32 {
-    let (sin, cos) = angle.sin_cos();
-    let screen_x = cos * x + sin * y - phase.0;
-    let screen_y = -sin * x + cos * y - phase.1;
-    let width = cell_width as f32;
-    let height = cell_height as f32;
-    let x = screen_x.rem_euclid(width) - width * 0.5;
-    let y = screen_y.rem_euclid(height) - height * 0.5;
-    let nx = x.abs() / (width * 0.5);
-    let ny = y.abs() / (height * 0.5);
-    let threshold = match shape {
-        HalftoneShape::Circle => {
-            let unit = width.min(height) * 0.5;
-            (x * x + y * y).sqrt() / (unit * std::f32::consts::SQRT_2)
+    power_of_two: bool,
+}
+
+impl Screen {
+    fn new(
+        shape: HalftoneShape,
+        width: u32,
+        height: u32,
+        angle: f32,
+        phase: (f32, f32),
+        scale: f32,
+    ) -> Self {
+        let (sin, cos) = angle.sin_cos();
+        Self {
+            shape,
+            width: width as f32,
+            height: height as f32,
+            sin,
+            cos,
+            phase,
+            scale,
+            power_of_two: width.is_power_of_two() && height.is_power_of_two(),
         }
-        HalftoneShape::Square => x.abs().max(y.abs()) / (width.min(height) * 0.5),
-        HalftoneShape::Diamond => (nx + ny) * 0.5,
-        HalftoneShape::Ellipse => (nx * nx + ny * ny).sqrt() / std::f32::consts::SQRT_2,
-        HalftoneShape::Line => ny,
-        HalftoneShape::Cross => nx.min(ny),
-    };
-    (threshold / scale).clamp(0.0, 1.0)
+    }
+
+    #[inline]
+    fn byte_threshold(&self, x: f32, y: f32) -> u8 {
+        ((self.threshold(x, y) * 254.0).round() as u8).saturating_add(1)
+    }
+
+    #[inline]
+    fn threshold(&self, x: f32, y: f32) -> f32 {
+        let Self {
+            shape,
+            width,
+            height,
+            sin,
+            cos,
+            phase,
+            scale,
+            power_of_two,
+        } = *self;
+        let screen_x = cos * x + sin * y - phase.0;
+        let screen_y = -sin * x + cos * y - phase.1;
+        let (x, y) = if power_of_two {
+            (
+                wrap_power_of_two(screen_x, width),
+                wrap_power_of_two(screen_y, height),
+            )
+        } else {
+            (screen_x.rem_euclid(width), screen_y.rem_euclid(height))
+        };
+        let x = x - width * 0.5;
+        let y = y - height * 0.5;
+        let nx = x.abs() / (width * 0.5);
+        let ny = y.abs() / (height * 0.5);
+        let threshold = match shape {
+            HalftoneShape::Circle => {
+                let unit = width.min(height) * 0.5;
+                (x * x + y * y).sqrt() / (unit * std::f32::consts::SQRT_2)
+            }
+            HalftoneShape::Square => x.abs().max(y.abs()) / (width.min(height) * 0.5),
+            HalftoneShape::Diamond => (nx + ny) * 0.5,
+            HalftoneShape::Ellipse => (nx * nx + ny * ny).sqrt() / std::f32::consts::SQRT_2,
+            HalftoneShape::Line => ny,
+            HalftoneShape::Cross => nx.min(ny),
+        };
+        (threshold / scale).clamp(0.0, 1.0)
+    }
+}
+
+// Scaling by a power of two keeps the integer quotient exact. Correct the
+// sign after truncation just as rem_euclid does, even near negative zero.
+#[inline]
+fn wrap_power_of_two(value: f32, period: f32) -> f32 {
+    let remainder = value - (value / period).trunc() * period;
+    if remainder < 0.0 {
+        remainder + period
+    } else {
+        remainder
+    }
+}
+
+#[test]
+fn power_of_two_wrapping_matches_euclidean_remainders() {
+    for exponent in 0..32 {
+        let period = (1_u32 << exponent) as f32;
+        for multiple in [-1024.0, -3.0, -1.0, 0.0, 1.0, 3.0, 1024.0] {
+            let boundary = multiple * period;
+            for x in [
+                boundary.next_down(),
+                boundary,
+                boundary.next_up(),
+                boundary + 0.375,
+            ] {
+                assert_eq!(wrap_power_of_two(x, period), x.rem_euclid(period));
+            }
+        }
+    }
 }

@@ -79,11 +79,17 @@ pub enum ColourSpace {
 }
 
 pub(super) fn colour_components(colour: [u8; 3], colour_space: ColourSpace) -> [f32; 3] {
-    let rgb = colour.map(|channel| f32::from(channel) / 255.0);
-    match colour_space {
-        ColourSpace::Rgb => rgb,
-        ColourSpace::LinearRgb => rgb.map(srgb_to_linear),
-        ColourSpace::Oklab => linear_rgb_to_oklab(rgb.map(srgb_to_linear)),
+    if colour_space == ColourSpace::Rgb {
+        return colour.map(|channel| f32::from(channel) / 255.0);
+    }
+    static LINEAR: std::sync::LazyLock<[f32; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)));
+    let table = &*LINEAR;
+    let linear = colour.map(|channel| table[usize::from(channel)]);
+    if colour_space == ColourSpace::Oklab {
+        linear_rgb_to_oklab(linear)
+    } else {
+        linear
     }
 }
 
@@ -155,4 +161,15 @@ pub(super) fn colour_distance(left: [u8; 3], right: [u8; 3]) -> u32 {
             (difference * difference) as u32
         })
         .sum()
+}
+
+#[test]
+fn linear_lookup_preserves_every_srgb_byte() {
+    for byte in 0..=255 {
+        let expected = srgb_to_linear(f32::from(byte) / 255.0);
+        assert_eq!(
+            colour_components([byte; 3], ColourSpace::LinearRgb),
+            [expected; 3]
+        );
+    }
 }

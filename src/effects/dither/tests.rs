@@ -1,5 +1,5 @@
 use super::{
-    cells::sample_cell,
+    cells::cell_sampler,
     colour::{Color, Colour, ColourSpace, colour_components},
     diffusion::{
         DiffusionAlgorithm, DiffusionErrorMode, DiffusionKernel, DiffusionScan, DiffusionTap,
@@ -1830,7 +1830,7 @@ fn samples_average_centre_extrema_and_dominant_colour() {
     );
     let mask = Selection::All.rasterise(3, 3).unwrap();
     let sample =
-        |sampling| sample_cell(image.rgba8_bytes(), &mask, 3, (0, 0, 3, 3), sampling).unwrap();
+        |sampling| cell_sampler(image.rgba8_bytes(), &mask, 3, sampling)((0, 0, 3, 3)).unwrap();
 
     assert_eq!(sample(SamplingMode::Average), [129, 113, 113]);
     assert_eq!(sample(SamplingMode::Centre), [0, 255, 0]);
@@ -1853,7 +1853,7 @@ fn sampling_uses_only_the_covered_cell_intersection() {
     );
     let mask = Mask::new(4, 1, vec![64, 255, 191, 0]).unwrap();
     let sample =
-        |sampling| sample_cell(image.rgba8_bytes(), &mask, 4, (0, 0, 4, 1), sampling).unwrap();
+        |sampling| cell_sampler(image.rgba8_bytes(), &mask, 4, sampling)((0, 0, 4, 1)).unwrap();
 
     assert_eq!(sample(SamplingMode::Average), [128, 0, 128]);
     assert_eq!(sample(SamplingMode::Centre), [255, 0, 0]);
@@ -2180,4 +2180,89 @@ fn serpentine_scan_is_anchored_to_image_rows() {
         .copied()
         .collect::<Vec<_>>();
     assert_eq!(&actual[6 * 4..], expected);
+}
+
+#[test]
+fn dominant_colour_preserves_coverage_and_first_seen_ties_across_cell_sizes() {
+    let mut pixels = [[255, 255, 255, 255]; 17];
+    pixels[..4].copy_from_slice(&[
+        [200, 0, 0, 255],
+        [0, 0, 200, 255],
+        [0, 0, 200, 255],
+        [200, 0, 0, 255],
+    ]);
+    let image = source(17, 1, &pixels);
+    for (weights, expected) in [
+        ([0, 0, 0, 0], None),
+        ([64, 127, 128, 191], Some([200, 0, 0])),
+        ([64, 127, 129, 191], Some([0, 0, 200])),
+        ([0, 127, 128, 255], Some([0, 0, 200])),
+    ] {
+        let mut coverage = vec![0; 17];
+        coverage[..4].copy_from_slice(&weights);
+        let mask = Mask::new(17, 1, coverage).unwrap();
+        let mut sample = cell_sampler(image.rgba8_bytes(), &mask, 17, SamplingMode::DominantColour);
+        for width in [16, 17, 16, 17] {
+            assert_eq!(sample((0, 0, width, 1)), expected);
+        }
+    }
+}
+
+#[test]
+fn palette_cache_tracks_changes_in_matching_mode_and_colour_space() {
+    let mut palette = Palette::pico_8();
+    for space in [ColourSpace::LinearRgb, ColourSpace::Oklab, ColourSpace::Rgb] {
+        for mode in [PaletteMatchMode::Luminance, PaletteMatchMode::Colour] {
+            palette = palette.with_matching_mode(mode).with_colour_space(space);
+            let fresh = Palette::pico_8()
+                .with_colour_space(space)
+                .with_matching_mode(mode);
+            for value in 0..=255_u8 {
+                let rgb = [value, 255 - value, value.wrapping_mul(37)];
+                assert_eq!(palette.nearest_colour(rgb), fresh.nearest_colour(rgb));
+            }
+        }
+    }
+}
+
+#[test]
+fn transformed_colour_ties_keep_the_first_palette_entry() {
+    let palette = Palette::new([[255, 0, 0], [0, 255, 0]])
+        .unwrap()
+        .with_colour_space(ColourSpace::LinearRgb);
+    assert_eq!(palette.nearest_colour([0, 0, 0]), [255, 0, 0]);
+}
+
+#[test]
+fn dominant_colour_clears_counts_between_large_cells() {
+    let mut pixels = [[255; 4]; 34];
+    pixels[17..].fill([0, 0, 0, 255]);
+    let image = source(34, 1, &pixels);
+    let effect = Threshold::new(Palette::black_and_white())
+        .with_pixel_size(17, 1)
+        .unwrap()
+        .with_sampling(SamplingMode::DominantColour);
+    let result = Renderer::new()
+        .render(&image, &effect, &Selection::All)
+        .unwrap();
+    assert_eq!(result.rgba8_bytes(), image.rgba8_bytes());
+}
+
+#[test]
+fn luminance_diffusion_matches_fractional_rgb_with_a_default_palette() {
+    let image = source(
+        3,
+        1,
+        &[[120, 50, 20, 255], [82, 153, 174, 255], [31, 25, 209, 255]],
+    );
+    let effect = ErrorDiffusion::new(Palette::pico_8(), DiffusionAlgorithm::FloydSteinberg)
+        .with_error_mode(DiffusionErrorMode::Luminance);
+    let result = Renderer::new()
+        .render(&image, &effect, &Selection::All)
+        .unwrap();
+    // Reference from 1.0 with the RGB colour space set explicitly.
+    assert_eq!(
+        result.rgba8_bytes(),
+        &[126, 37, 83, 255, 131, 118, 156, 255, 29, 43, 83, 255]
+    );
 }

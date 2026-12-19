@@ -1,4 +1,4 @@
-use super::cells::{PixelGrid, SamplingMode, cell_bounds, sample_cell, write_cell};
+use super::cells::{PixelGrid, SamplingMode, cell_bounds, cell_sampler, write_cell};
 use super::colour::{ColourSpace, clamp_components, colour_components, colour_luminance};
 use super::palette::{Palette, PaletteMatchMode};
 use crate::{DitherError, Effect, ErrorKind, Mask, Result};
@@ -727,6 +727,7 @@ fn diffuse_error<const DIVISOR: i32, const SERPENTINE: bool, const DEFAULT: bool
     let start_cell_y = grid.cell_y(min_y);
     let working_width = (grid.cell_x(max_x - 1) - start_cell_x + 1) as usize;
     let working_height = (grid.cell_y(max_y - 1) - start_cell_y + 1) as usize;
+    let mut sample = cell_sampler(input, mask, image_width, grid.sampling());
     let mut selected = Vec::with_capacity(working_width * working_height);
     let mut working = Vec::with_capacity(working_width * working_height);
 
@@ -735,7 +736,7 @@ fn diffuse_error<const DIVISOR: i32, const SERPENTINE: bool, const DEFAULT: bool
             let cell_x = start_cell_x + cell_x as i64;
             let cell_y = start_cell_y + cell_y as i64;
             let bounds = cell_bounds(grid, cell_x, cell_y, dimensions);
-            let colour = sample_cell(input, mask, image_width, bounds, grid.sampling());
+            let colour = sample(bounds);
             selected.push(colour.is_some());
             working.push(
                 colour
@@ -865,23 +866,18 @@ fn diffuse_error_transformed<const SERPENTINE: bool>(
     let start_cell_y = grid.cell_y(min_y);
     let working_width = (grid.cell_x(max_x - 1) - start_cell_x + 1) as usize;
     let working_height = (grid.cell_y(max_y - 1) - start_cell_y + 1) as usize;
+    let mut sample = cell_sampler(input, mask, image_width, grid.sampling());
     let mut selected = Vec::with_capacity(working_width * working_height);
     let mut working = Vec::with_capacity(working_width * working_height);
 
     for cell_y in 0..working_height {
         for cell_x in 0..working_width {
-            let colour = sample_cell(
-                input,
-                mask,
-                image_width,
-                cell_bounds(
-                    grid,
-                    start_cell_x + cell_x as i64,
-                    start_cell_y + cell_y as i64,
-                    dimensions,
-                ),
-                grid.sampling(),
-            );
+            let colour = sample(cell_bounds(
+                grid,
+                start_cell_x + cell_x as i64,
+                start_cell_y + cell_y as i64,
+                dimensions,
+            ));
             selected.push(colour.is_some());
             working.push(colour_components(
                 colour.unwrap_or([0; 3]),

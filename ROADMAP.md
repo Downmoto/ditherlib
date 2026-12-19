@@ -23,15 +23,15 @@ baseline when comparing results on another machine.
 
 ### P0 · Shared rendering costs
 
-- [ ] **Dominant colour sampling.** Compare small stack-based counters with
-  reusable storage for larger cells. Preserve coverage weights and tie-breaking.
-  Check all six effects that share this sampler.
-- [ ] **Palette matching.** Compute each candidate distance once. Cache palette
-  luminance and compute input luminance once per lookup. Evaluate a lookup
-  table for sRGB linearisation and check ties in every colour space.
-- [ ] **Halftoning.** Profile coordinate rotation, wrapping and shape evaluation.
-  Precompute invariant screen values where useful. Test incremental coordinates
-  against the reference output at screen boundaries for monochrome, RGB and CMYK.
+- [x] **Dominant colour sampling.** Count colours on the stack for cells of up
+  to 16 pixels and reuse a hash map for larger cells. Preserve coverage weights
+  and first-seen tie-breaking across all six effects.
+- [x] **Palette matching.** Compute each candidate distance once, cache palette
+  luminance and compute input luminance once per lookup. Use a 256-entry sRGB
+  lookup table and preserve palette order on ties.
+- [x] **Halftoning.** Precompute screen rotations, accelerate wrapping for
+  power-of-two cells and skip invisible CMYK inks. Keep direct coordinate
+  evaluation to avoid accumulating rounding errors at screen boundaries.
 
 ### P1 · Algorithm-specific improvements
 

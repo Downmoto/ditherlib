@@ -240,6 +240,20 @@ fn ordered(criterion: &mut Criterion) {
         .collect();
     bench_effect_matrix(criterion, "ordered_sampling", effects);
 
+    let effects = [("2x2", 2), ("8x8", 8), ("16x16", 16)]
+        .into_iter()
+        .map(|(name, size)| {
+            boxed(
+                name,
+                OrderedDither::new(Palette::black_and_white(), ThresholdMap::bayer_4x4())
+                    .with_pixel_size(size, size)
+                    .unwrap()
+                    .with_sampling(SamplingMode::DominantColour),
+            )
+        })
+        .collect();
+    bench_effect_matrix(criterion, "ordered_dominant_colour", effects);
+
     let effects = [("boundary", 0.0), ("default", 1.0), ("high", 2.0)]
         .into_iter()
         .map(|(name, strength)| {

@@ -25,11 +25,17 @@ pub enum PaletteSize {
     Limited(usize),
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum Components {
+    Colour(Box<[[f32; 3]]>),
+    Luminance(Box<[f32]>),
+}
+
 /// A non-empty collection of RGB colours available to a dithering effect.
 #[derive(Clone, Debug)]
 pub struct Palette {
     colours: Box<[[u8; 3]]>,
-    pub(super) components: Option<Box<[[f32; 3]]>>,
+    pub(super) components: Option<Components>,
     pub(super) exact_colours: Option<Box<[u64]>>,
     pub(super) colour_space: ColourSpace,
     pub(super) matching_mode: PaletteMatchMode,
@@ -276,9 +282,7 @@ impl Palette {
     /// Selects full-colour or luminance-only palette matching.
     pub fn with_matching_mode(mut self, matching_mode: PaletteMatchMode) -> Self {
         self.matching_mode = matching_mode;
-        if matching_mode != PaletteMatchMode::Colour {
-            self.cache_components();
-        }
+        self.cache_components();
         self
     }
 
@@ -330,30 +334,46 @@ impl Palette {
     }
 
     pub(super) fn nearest_transformed(&self, colour: [f32; 3]) -> [u8; 3] {
-        let components = self
-            .components
-            .as_ref()
-            .expect("transformed matching always caches palette components");
-        *self
-            .colours
-            .iter()
-            .zip(components)
-            .min_by(|(_, left), (_, right)| {
-                let left = match_distance(colour, **left, self.colour_space, self.matching_mode);
-                let right = match_distance(colour, **right, self.colour_space, self.matching_mode);
-                left.total_cmp(&right)
-            })
-            .expect("a palette is always non-empty")
-            .0
+        let distance = |candidate: [f32; 3]| {
+            colour
+                .into_iter()
+                .zip(candidate)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum()
+        };
+        let index = match &self.components {
+            Some(Components::Colour(entries)) => {
+                nearest_index(entries.iter().copied().map(distance))
+            }
+            Some(Components::Luminance(entries)) => {
+                let luma = colour_luminance(colour, self.colour_space);
+                nearest_index(entries.iter().map(|value| (luma - value) * (luma - value)))
+            }
+            // Luminance diffusion can supply fractional RGB components even
+            // when ordinary RGB matching uses the integer path.
+            None => nearest_index(
+                self.colours
+                    .iter()
+                    .map(|&c| distance(colour_components(c, ColourSpace::Rgb))),
+            ),
+        };
+        self.colours[index]
     }
 
     fn cache_components(&mut self) {
-        self.components = Some(
-            self.colours
-                .iter()
-                .map(|colour| colour_components(*colour, self.colour_space))
-                .collect(),
-        );
+        let components = self
+            .colours
+            .iter()
+            .map(|&c| colour_components(c, self.colour_space));
+        self.components = match self.matching_mode {
+            PaletteMatchMode::Luminance => Some(Components::Luminance(
+                components
+                    .map(|c| colour_luminance(c, self.colour_space))
+                    .collect(),
+            )),
+            PaletteMatchMode::Colour if self.colour_space == ColourSpace::Rgb => None,
+            PaletteMatchMode::Colour => Some(Components::Colour(components.collect())),
+        };
     }
 
     fn contains_exact(&self, colour: [u8; 3]) -> bool {
@@ -460,22 +480,16 @@ fn widest_channel(colours: &[SourceColour]) -> (u8, usize) {
         .expect("colours have three channels")
 }
 
-fn match_distance(
-    left: [f32; 3],
-    right: [f32; 3],
-    colour_space: ColourSpace,
-    matching_mode: PaletteMatchMode,
-) -> f32 {
-    match matching_mode {
-        PaletteMatchMode::Colour => left
-            .into_iter()
-            .zip(right)
-            .map(|(left, right)| (left - right) * (left - right))
-            .sum(),
-        PaletteMatchMode::Luminance => {
-            let difference =
-                colour_luminance(left, colour_space) - colour_luminance(right, colour_space);
-            difference * difference
+// Distances are non-negative and finite. Strict comparison preserves the
+// first palette entry on ties and evaluates each distance exactly once.
+fn nearest_index(distances: impl Iterator<Item = f32>) -> usize {
+    let mut best = f32::INFINITY;
+    let mut index = 0;
+    for (i, distance) in distances.enumerate() {
+        if distance < best {
+            best = distance;
+            index = i;
         }
     }
+    index
 }
