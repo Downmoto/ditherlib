@@ -323,38 +323,66 @@ fn rasterise_polygon(
                 previous = current;
             }
 
-            for (offset, covered_samples) in row.iter_mut().enumerate() {
-                let x = min_x + offset as u32;
-                for sample_x in 0..SAMPLES_PER_AXIS {
-                    let point = Point {
-                        x: x as f32 + (sample_x as f32 + 0.5) / SAMPLES_PER_AXIS as f32,
-                        y: sample_y,
-                    };
-
-                    if boundary_edges
-                        .iter()
-                        .any(|&(start, end)| point_is_on_segment(point, start, end))
-                        || crossings
-                            .iter()
-                            .fold(false, |inside, &crossing| inside ^ (point.x < crossing))
-                    {
-                        *covered_samples += 1;
-                    }
-                }
-            }
+            rasterise_span(row, min_x, sample_y, &crossings, &boundary_edges);
         }
 
-        for (offset, value) in row.iter_mut().enumerate() {
-            *value =
-                ((u32::from(*value) * u32::from(u8::MAX) + SAMPLE_COUNT / 2) / SAMPLE_COUNT) as u8;
-
-            if *value != 0 {
-                include_pixel(&mut coverage_bounds, min_x + offset as u32, y);
+        if let Some(first) = row.iter().position(|&v| v != 0) {
+            let last = row.iter().rposition(|&v| v != 0).unwrap();
+            include_pixel(&mut coverage_bounds, min_x + first as u32, y);
+            include_pixel(&mut coverage_bounds, min_x + last as u32, y);
+            for value in &mut row[first..=last] {
+                *value = ((u32::from(*value) * 255 + SAMPLE_COUNT / 2) / SAMPLE_COUNT) as u8;
             }
         }
     }
 
     coverage_bounds
+}
+
+// Along a sample row, parity can change only at a crossing. The segment
+// cross product is monotone in x, so endpoints strictly on the same side
+// also rule out boundary hits throughout the span.
+fn rasterise_span(row: &mut [u8], x: u32, y: f32, crossings: &[f32], edges: &[(Point, Point)]) {
+    let sample = |pixel: u32, sub: u32| pixel as f32 + (sub as f32 + 0.5) / SAMPLES_PER_AXIS as f32;
+    let left = sample(x, 0);
+    let right = sample(x + (row.len() - 1) as u32, SAMPLES_PER_AXIS - 1);
+    let inside = |x: f32| {
+        crossings
+            .iter()
+            .fold(false, |inside, &crossing| inside ^ (x < crossing))
+    };
+    let touches_edge = |&(start, end): &(Point, Point)| {
+        if right < start.x.min(end.x) || left > start.x.max(end.x) {
+            return false;
+        }
+        let a = segment_cross(Point::new(left, y), start, end);
+        let b = segment_cross(Point::new(right, y), start, end);
+        !((a > f32::EPSILON && b > f32::EPSILON) || (a < -f32::EPSILON && b < -f32::EPSILON))
+    };
+
+    if !crossings.iter().any(|&c| left < c && c <= right) && !edges.iter().any(touches_edge) {
+        if inside(left) {
+            for count in row {
+                *count += SAMPLES_PER_AXIS as u8;
+            }
+        }
+    } else if row.len() > 1 {
+        let half = row.len() / 2;
+        let (a, b) = row.split_at_mut(half);
+        rasterise_span(a, x, y, crossings, edges);
+        rasterise_span(b, x + half as u32, y, crossings, edges);
+    } else {
+        for sub in 0..SAMPLES_PER_AXIS {
+            let point = Point::new(sample(x, sub), y);
+            if inside(point.x) || edges.iter().any(|&(a, b)| point_is_on_segment(point, a, b)) {
+                row[0] += 1;
+            }
+        }
+    }
+}
+
+fn segment_cross(point: Point, start: Point, end: Point) -> f32 {
+    (point.y - start.y) * (end.x - start.x) - (point.x - start.x) * (end.y - start.y)
 }
 
 /// Expands exclusive bounds to contain a pixel.
@@ -433,9 +461,7 @@ fn point_is_on_segment(point: Point, start: Point, end: Point) -> bool {
     {
         return false;
     }
-    let cross = (point.y - start.y) * (end.x - start.x) - (point.x - start.x) * (end.y - start.y);
-
-    cross.abs() <= f32::EPSILON
+    segment_cross(point, start, end).abs() <= f32::EPSILON
 }
 
 #[cfg(test)]

@@ -50,7 +50,7 @@ backend and its optional parallel executor disabled. Each benchmark uses:
 | Measurement time | 250 ms |
 | Cargo profile | `bench` (optimised) |
 
-The intentionally short measurement window keeps all 289 cases practical for
+The intentionally short measurement window keeps all 296 cases practical for
 a complete local run. Criterion may extend a case when the requested sample
 count cannot fit in that window.
 
@@ -94,10 +94,12 @@ product of unrelated parameters.
 | `error_diffusion_*` | Both scan modes, both error modes, pixel size, sampling, strength, error clamp, and grid offset |
 | `ostromoukhov_*` | Pixel size, sampling, and grid offset |
 | `riemersma_*` | Pixel size, sampling, history length, decay, and grid offset |
+| `riemersma_dimensions` | Narrow 8×1024, rectangular 512×128 and non-power-of-two 257×193 images |
 | `palette_construction` | Custom palettes, all source colours, and limited source palettes of 1, 8, and 64 colours |
+| `palette_reduction_512` | Limited palettes of 1, 8 and 64 colours from a 512×512 source |
 | `palette_matching` | RGB, linear RGB, and Oklab crossed with colour and luminance matching |
 | `palette_presets` | Black and white, greyscale, Game Boy, CGA, PICO-8, monochrome, custom, and source-derived palettes |
-| `selections` | `Selection::All`, `Selection::Polygon`, and `Selection::Mask` |
+| `selections` | Full image, rectangular polygon, triangle and coverage mask |
 | `pipelines` | Empty, 1-step, 3-step, and 6-step pipelines |
 | `renderer_reuse` | Reused renderer buffers compared with a fresh renderer per iteration |
 
@@ -171,3 +173,33 @@ The output comparison covered all 289 benchmark cases and 690 additional
 renders, including a 2250×4000 photograph, masks, polygons, partial cells,
 rotated screens and pipelines. The two builds produced identical bytes for
 all compared outputs.
+
+## 1.1.0 P1 results
+
+The full sweep ran 296 cases against `4f1077b` and the P1 changes with the
+same fixtures. These local medians come from separate 20-sample runs with
+200 ms of warm-up and an 800 ms measurement window. The selection cases
+include threshold rendering with PICO-8 and compositing.
+
+| Case | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Riemersma, 1024×1024 | 49.52 ms | 27.82 ms | 1.78× |
+| Riemersma, 8×1024 | 17.48 ms | 197 µs | 88.70× |
+| Riemersma, 512×128 | 5.88 ms | 1.57 ms | 3.75× |
+| Riemersma, 257×193 | 5.41 ms | 1,242 µs | 4.36× |
+| Riemersma, 128×128, history 1 | 537 µs | 309 µs | 1.74× |
+| Riemersma, 128×128, history 16 | 706 µs | 417 µs | 1.69× |
+| Riemersma, 128×128, history 64 | 1,249 µs | 925 µs | 1.35× |
+| Source palette, 512×512, 1 colour | 19.26 ms | 1,118 µs | 17.23× |
+| Source palette, 512×512, 8 colours | 58.17 ms | 22.15 ms | 2.63× |
+| Source palette, 512×512, 64 colours | 103.91 ms | 25.53 ms | 4.07× |
+| Rectangular polygon, 128×128 | 781 µs | 255 µs | 3.06× |
+| Triangle, 128×128 | 954 µs | 205 µs | 4.66× |
+
+Skipping padded quadrants makes the largest difference on narrow images.
+Mirroring the error history keeps each weighted read contiguous and adds
+12 bytes per history entry, or 192 bytes at the default length.
+
+The two builds produced identical bytes across all benchmark outputs,
+690 additional renders, 1,120 Riemersma renders, 1,000 polygon masks and
+palette reductions with varying colour frequencies and transparency.

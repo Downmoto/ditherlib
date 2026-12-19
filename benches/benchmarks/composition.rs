@@ -16,7 +16,7 @@ use ditherlib::{
     },
 };
 
-use super::support::{OPTION_DIMENSIONS, bench_effect, option_fixture};
+use super::support::{OPTION_DIMENSIONS, bench_effect, fixture, option_fixture};
 
 pub fn benchmarks(criterion: &mut Criterion) {
     palettes(criterion);
@@ -50,6 +50,17 @@ fn palette_construction(criterion: &mut Criterion) {
         });
     }
 
+    group.finish();
+
+    let source = fixture((512, 512));
+    let mut group = criterion.benchmark_group("palette_reduction_512");
+    for limit in [1, 8, 64] {
+        group.bench_function(format!("limited_{limit}"), |bencher| {
+            bencher.iter(|| {
+                Palette::from_source(black_box(&source), PaletteSize::Limited(limit)).unwrap()
+            });
+        });
+    }
     group.finish();
 }
 
@@ -128,6 +139,17 @@ fn selections(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("selections");
     let selections = [
         ("all", Selection::All),
+        (
+            "triangle",
+            Selection::Polygon(
+                Polygon::new(vec![
+                    Point::new(3.125, 1.375),
+                    Point::new(124.75, 80.5),
+                    Point::new(28.0, 126.5),
+                ])
+                .unwrap(),
+            ),
+        ),
         (
             "polygon",
             Selection::Polygon(

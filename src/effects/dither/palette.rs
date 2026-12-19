@@ -99,6 +99,11 @@ impl Palette {
             return Self::from_all_source_colours(source);
         }
 
+        if size == PaletteSize::Limited(1) {
+            let colour = single_representative(source).ok_or_else(no_visible_pixels)?;
+            return Ok(Self::from_colours(Box::new([colour])));
+        }
+
         let mut indices = HashMap::<[u8; 3], usize>::new();
         let mut colours = Vec::<SourceColour>::new();
         for (order, pixel) in source.rgba8_bytes().as_chunks::<4>().0.iter().enumerate() {
@@ -106,23 +111,19 @@ impl Palette {
                 continue;
             }
             let colour = [pixel[0], pixel[1], pixel[2]];
-            if let Some(&index) = indices.get(&colour) {
-                colours[index].count += 1;
-            } else {
-                indices.insert(colour, colours.len());
+            let index = *indices.entry(colour).or_insert_with(|| {
                 colours.push(SourceColour {
                     colour,
-                    count: 1,
+                    count: 0,
                     order,
                 });
-            }
+                colours.len() - 1
+            });
+            colours[index].count += 1;
         }
-
+        drop(indices);
         if colours.is_empty() {
-            return Err(DitherError::new(
-                ErrorKind::InvalidParameter,
-                "cannot derive a palette from a source with no visible pixels",
-            ));
+            return Err(no_visible_pixels());
         }
         let PaletteSize::Limited(limit) = size else {
             unreachable!("PaletteSize::All returns above")
@@ -157,10 +158,7 @@ impl Palette {
         }
 
         if colours.is_empty() {
-            return Err(DitherError::new(
-                ErrorKind::InvalidParameter,
-                "cannot derive a palette from a source with no visible pixels",
-            ));
+            return Err(no_visible_pixels());
         }
         Ok(Self {
             colours: colours.into_boxed_slice(),
@@ -394,90 +392,162 @@ struct SourceColour {
     order: usize,
 }
 
-/// Reduces source colours with frequency-weighted median cut.
-fn reduce_colours(colours: Vec<SourceColour>, limit: usize) -> Box<[[u8; 3]]> {
-    let mut buckets = vec![colours];
-    while buckets.len() < limit {
-        let Some((index, _)) = buckets
-            .iter()
-            .enumerate()
-            .filter(|(_, bucket)| bucket.len() > 1)
-            .map(|(index, bucket)| {
-                let (range, _) = widest_channel(bucket);
-                let population = bucket.iter().map(|entry| entry.count).sum::<u64>();
-                (index, (range, population))
-            })
-            .max_by_key(|(_, score)| *score)
-        else {
-            break;
-        };
-        let mut bucket = buckets.remove(index);
-        let (_, channel) = widest_channel(&bucket);
-        bucket.sort_by_key(|entry| (entry.colour[channel], entry.colour, entry.order));
-        let total = bucket.iter().map(|entry| entry.count).sum::<u64>();
+fn no_visible_pixels() -> DitherError {
+    DitherError::new(
+        ErrorKind::InvalidParameter,
+        "cannot derive a palette from a source with no visible pixels",
+    )
+}
+
+// Scale by population to compare distances to the exact mean without rounding.
+fn mean_distance(colour: [u8; 3], population: u64, sums: [u128; 3]) -> u128 {
+    (0..3)
+        .map(|i| {
+            (u128::from(colour[i]) * u128::from(population))
+                .abs_diff(sums[i])
+                .pow(2)
+        })
+        .sum()
+}
+
+// For a single bucket, only colours tied for nearest to the mean need counts.
+fn single_representative(source: &SourceImage) -> Option<[u8; 3]> {
+    let pixels = source
+        .rgba8_bytes()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] != 0);
+    let mut sums = [0u128; 3];
+    let mut population = 0;
+    for pixel in pixels.clone() {
+        population += 1;
+        for i in 0..3 {
+            sums[i] += u128::from(pixel[i]);
+        }
+    }
+    let mut nearest = u128::MAX;
+    let mut ties = HashMap::new();
+    for (order, pixel) in pixels.enumerate() {
+        let colour = [pixel[0], pixel[1], pixel[2]];
+        let distance = mean_distance(colour, population, sums);
+        if distance < nearest {
+            nearest = distance;
+            ties.clear();
+        }
+        if distance == nearest {
+            ties.entry(colour).or_insert((0usize, order)).0 += 1;
+        }
+    }
+    ties.into_iter()
+        .min_by_key(|&(_, (count, order))| (std::cmp::Reverse(count), order))
+        .map(|(colour, _)| colour)
+}
+
+struct Bucket<'a> {
+    entries: &'a mut [SourceColour],
+    population: u64,
+    range: u8,
+    channel: usize,
+}
+
+impl<'a> Bucket<'a> {
+    fn new(entries: &'a mut [SourceColour]) -> Self {
+        let mut min = [u8::MAX; 3];
+        let mut max = [0; 3];
         let mut population = 0;
-        let mut best = (1, u64::MAX);
-        for split in 1..bucket.len() {
-            population += bucket[split - 1].count;
-            let imbalance = population.abs_diff(total - population);
-            if imbalance < best.1 {
-                best = (split, imbalance);
+        for entry in entries.iter() {
+            population += entry.count;
+            for i in 0..3 {
+                min[i] = min[i].min(entry.colour[i]);
+                max[i] = max[i].max(entry.colour[i]);
             }
         }
-        let split = best.0;
-        let right = bucket.split_off(split);
-        buckets.insert(index, bucket);
-        buckets.push(right);
+        let channel = (0..3).rev().max_by_key(|&i| max[i] - min[i]).unwrap();
+        Self {
+            entries,
+            population,
+            range: max[channel] - min[channel],
+            channel,
+        }
     }
 
-    let mut representatives = buckets
-        .iter()
-        .map(|bucket| {
-            let total = bucket
-                .iter()
-                .map(|entry| u128::from(entry.count))
-                .sum::<u128>();
-            let sums: [u128; 3] = std::array::from_fn(|channel| {
-                bucket
-                    .iter()
-                    .map(|entry| u128::from(entry.colour[channel]) * u128::from(entry.count))
-                    .sum::<u128>()
-            });
-            bucket
-                .iter()
-                .min_by_key(|entry| {
-                    let distance = (0..3)
-                        .map(|channel| {
-                            let value = u128::from(entry.colour[channel]) * total;
-                            value.abs_diff(sums[channel]).pow(2)
-                        })
-                        .sum::<u128>();
-                    (distance, u64::MAX - entry.count, entry.order)
-                })
-                .map(|entry| (entry.order, entry.colour))
-                .expect("median-cut buckets are non-empty")
-        })
-        .collect::<Vec<_>>();
-    representatives.sort_by_key(|(order, _)| *order);
+    // Partition around the weighted median. Each step discards half the
+    // search range while retaining the population of the discarded prefix.
+    fn split_index(&mut self) -> usize {
+        let total = self.population;
+        let channel = self.channel;
+        let len = self.entries.len();
+        let key = |entry: &SourceColour| (entry.colour[channel], entry.colour);
+        if total == len as u64 {
+            self.entries.select_nth_unstable_by_key(len / 2, key);
+            return len / 2;
+        }
+        let mut entries = &mut *self.entries;
+        let mut start = 0;
+        let mut prefix = 0;
+        loop {
+            let mid = entries.len() / 2;
+            let (left, pivot, right) = entries.select_nth_unstable_by_key(mid, key);
+            let before = prefix + left.iter().map(|entry| entry.count).sum::<u64>();
+            let after = before + pivot.count;
+            if before > total - before {
+                entries = left;
+            } else if after < total - after {
+                prefix = after;
+                start += mid + 1;
+                entries = right;
+            } else {
+                // Prefer the earlier split on equal imbalance. Both sides
+                // must remain non-empty even if one colour dominates.
+                let split = start + mid + usize::from(before < total - after);
+                return split.clamp(1, len - 1);
+            }
+        }
+    }
+
+    fn representative(&self) -> (usize, [u8; 3]) {
+        let mut sums = [0u128; 3];
+        for entry in self.entries.iter() {
+            for (sum, channel) in sums.iter_mut().zip(entry.colour) {
+                *sum += u128::from(channel) * u128::from(entry.count);
+            }
+        }
+        let best = self
+            .entries
+            .iter()
+            .min_by_key(|entry| {
+                (
+                    mean_distance(entry.colour, self.population, sums),
+                    std::cmp::Reverse(entry.count),
+                    entry.order,
+                )
+            })
+            .unwrap();
+        (best.order, best.colour)
+    }
+}
+
+/// Reduces source colours with frequency-weighted median cut.
+fn reduce_colours(mut colours: Vec<SourceColour>, limit: usize) -> Box<[[u8; 3]]> {
+    let mut buckets = vec![Bucket::new(&mut colours)];
+    while buckets.len() < limit {
+        // Distinct colours ensure a splittable bucket has a positive range.
+        let bucket = buckets
+            .iter_mut()
+            .max_by_key(|b| (b.range, b.population))
+            .unwrap();
+        let split = bucket.split_index();
+        let (left, right) = std::mem::take(&mut bucket.entries).split_at_mut(split);
+        *bucket = Bucket::new(left);
+        buckets.push(Bucket::new(right));
+    }
+    let mut representatives: Vec<_> = buckets.iter().map(Bucket::representative).collect();
+    representatives.sort_unstable_by_key(|&(order, _)| order);
     representatives
         .into_iter()
         .map(|(_, colour)| colour)
         .collect()
-}
-
-fn widest_channel(colours: &[SourceColour]) -> (u8, usize) {
-    (0..3)
-        .map(|channel| {
-            let (minimum, maximum) = colours
-                .iter()
-                .map(|entry| entry.colour[channel])
-                .fold((u8::MAX, u8::MIN), |(minimum, maximum), value| {
-                    (minimum.min(value), maximum.max(value))
-                });
-            (maximum - minimum, channel)
-        })
-        .max_by_key(|&(range, channel)| (range, usize::MAX - channel))
-        .expect("colours have three channels")
 }
 
 // Distances are non-negative and finite. Strict comparison preserves the
@@ -492,4 +562,36 @@ fn nearest_index(distances: impl Iterator<Item = f32>) -> usize {
         }
     }
     index
+}
+
+#[test]
+fn weighted_partition_matches_a_full_sort() {
+    // Exhaust all weight combinations from one to three for small buckets.
+    for len in 2..=7 {
+        for mut pattern in 0..3_usize.pow(len) {
+            let mut entries: Vec<_> = (0..len)
+                .rev()
+                .map(|i| {
+                    let count = 1 + (pattern % 3) as u64;
+                    pattern /= 3;
+                    SourceColour {
+                        colour: [i as u8, 0, 0],
+                        count,
+                        order: i as usize,
+                    }
+                })
+                .collect();
+            let total: u64 = entries.iter().map(|e| e.count).sum();
+            let mut prefix = 0;
+            let expected = (1..entries.len())
+                .min_by_key(|&split| {
+                    prefix += entries[entries.len() - split].count;
+                    prefix.abs_diff(total - prefix)
+                })
+                .unwrap();
+            let split = Bucket::new(&mut entries).split_index();
+            assert_eq!(split, expected);
+            assert!(entries[..split].iter().all(|e| e.order < split));
+        }
+    }
 }

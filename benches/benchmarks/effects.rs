@@ -828,6 +828,19 @@ fn ostromoukhov(criterion: &mut Criterion) {
 }
 
 fn riemersma(criterion: &mut Criterion) {
+    let effect = RiemersmaDither::new(Palette::black_and_white());
+    let mut group = criterion.benchmark_group("riemersma_dimensions");
+    for (width, height) in [(8, 1024), (512, 128), (257, 193)] {
+        bench_effect(
+            &mut group,
+            &format!("{width}x{height}"),
+            &fixture((width, height)),
+            &effect,
+            &Selection::All,
+        );
+    }
+    group.finish();
+
     let effects = PIXEL_SIZES
         .into_iter()
         .map(|(name, (width, height))| {

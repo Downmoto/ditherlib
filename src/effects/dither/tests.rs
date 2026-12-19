@@ -438,6 +438,28 @@ fn derives_a_limited_deterministic_palette_from_source_colours() {
 }
 
 #[test]
+fn one_colour_reduction_breaks_ties_by_frequency_then_first_appearance() {
+    for (values, expected) in [
+        ([1, 3, 3, 3, 0], 3),
+        ([3, 1, 1, 1, 4], 1),
+        ([3, 1, 3, 1, 2], 2),
+    ] {
+        let mut pixels = vec![[2, 0, 0, 0]];
+        pixels.extend(values.map(|v| [v, 0, 0, 255]));
+        let image = source(6, 1, &pixels);
+        let palette = Palette::from_source(&image, PaletteSize::Limited(1)).unwrap();
+        assert_eq!(palette.colours(), &[[expected, 0, 0]]);
+    }
+    let image = source(2, 1, &[[3, 0, 0, 255], [1, 0, 0, 255]]);
+    assert_eq!(
+        Palette::from_source(&image, PaletteSize::Limited(1))
+            .unwrap()
+            .colours(),
+        &[[3, 0, 0]]
+    );
+}
+
+#[test]
 fn rejects_empty_derived_palettes_and_zero_limits() {
     let visible = source(1, 1, &[[1, 2, 3, 255]]);
     assert_eq!(
@@ -1620,6 +1642,41 @@ fn configures_and_validates_riemersma_dithering() {
         default.with_pixel_size(0, 1).unwrap_err(),
     ] {
         assert_eq!(error.kind(), ErrorKind::InvalidParameter);
+    }
+}
+
+#[test]
+fn riemersma_resets_wrapped_history_at_mask_holes_and_clipped_jumps() {
+    let pixels: Vec<_> = (0..35)
+        .map(|i| {
+            let value = (i * 31 + 75) as u8;
+            [value, value, value, 173]
+        })
+        .collect();
+    let image = source(7, 5, &pixels);
+    let mut coverage = vec![255; 35];
+    coverage[9] = 0;
+    coverage[23] = 0;
+    let mask = Selection::Mask(Mask::new(7, 5, coverage).unwrap());
+    let effect = RiemersmaDither::new(Palette::black_and_white());
+    let rendered = Renderer::new().render(&image, &effect, &mask).unwrap();
+    // Reference output from the index-based traversal and deque.
+    let expected = [
+        [0, 0, 255, 0, 0, 255, 0],
+        [0, 255, 98, 255, 255, 255, 255],
+        [255, 0, 0, 255, 255, 0, 255],
+        [255, 255, 20, 0, 0, 255, 0],
+        [255, 0, 255, 0, 0, 255, 0],
+    ];
+    for (pixel, value) in rendered
+        .rgba8_bytes()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .zip(expected.into_iter().flatten())
+    {
+        assert_eq!(pixel, [value, value, value, 173]);
     }
 }
 
