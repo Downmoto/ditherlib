@@ -342,6 +342,7 @@ fn rgb_luma(colour: [u8; 3]) -> u32 {
 }
 
 /// Fills the selected portion of a logical pixel while preserving alpha.
+#[inline]
 pub(super) fn write_cell(
     input: &[u8],
     output: &mut [u8],

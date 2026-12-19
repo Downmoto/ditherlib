@@ -35,14 +35,16 @@ baseline when comparing results on another machine.
 
 ### P1 · Algorithm-specific improvements
 
-- [ ] **Hilbert traversal.** Compare incremental and recursive traversal. Skip
-  padded regions while preserving visit order and history resets. Add narrow,
-  rectangular and non-power-of-two benchmarks.
-- [ ] **Riemersma history.** Measure contiguous storage and weighted accumulation
-  at history lengths 1, 16 and 64.
-- [ ] **Source palette reduction.** Benchmark larger sources, then evaluate
-  partial selection, cached bucket ranges and a single-colour fast path.
-- [ ] **Polygon rasterisation.** Fill interior spans directly and limit
+- [x] **Hilbert traversal.** Skip padded quadrants recursively and preserve
+  the original visit order. Cover narrow, rectangular and non-power-of-two
+  images in the benchmark suite.
+- [x] **Riemersma history.** Mirror the error history in a contiguous buffer
+  and preserve the order of weighted additions and history resets. Measure
+  history lengths 1, 16 and 64.
+- [x] **Source palette reduction.** Partition around the weighted median,
+  cache bucket ranges and population, and handle single-colour requests
+  separately. Benchmark 128×128 and 512×512 sources.
+- [x] **Polygon rasterisation.** Fill interior spans directly and limit
   supersampling to edges. Verify coverage against the per-sample reference.
 
 ### P2 · Follow-up experiments

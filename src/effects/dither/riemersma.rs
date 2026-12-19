@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use super::cells::{PixelGrid, SamplingMode, cell_bounds, cell_sampler, write_cell};
 use super::palette::Palette;
 use crate::{DitherError, Effect, ErrorKind, Mask, Result};
@@ -167,7 +165,11 @@ impl Effect for RiemersmaDither {
         let height = (self.grid.cell_y(max_y - 1) - start_cell_y + 1) as u64;
         let image_width = dimensions.0 as usize;
         let weights = error_weights(self.history_length, self.decay);
-        let mut history = VecDeque::<[f32; 3]>::with_capacity(self.history_length);
+        // Mirror the ring so the oldest-to-newest window is always contiguous.
+        let mut history = vec![[0.0_f32; 3]; 2 * weights.len()];
+        let mut cursor = 0;
+        let mut len = 0;
+        let unit = self.grid.size() == (1, 1);
         let mut sample = cell_sampler(input, mask, image_width, self.grid.sampling());
         let mut previous = None;
 
@@ -175,38 +177,65 @@ impl Effect for RiemersmaDither {
             if previous.is_some_and(|(previous_x, previous_y): (u64, u64)| {
                 previous_x.abs_diff(x) + previous_y.abs_diff(y) != 1
             }) {
-                history.clear();
+                len = 0;
             }
             previous = Some((x, y));
 
-            let bounds = cell_bounds(
-                self.grid,
-                start_cell_x + x as i64,
-                start_cell_y + y as i64,
-                dimensions,
-            );
-            let Some(source) = sample(bounds) else {
-                history.clear();
+            let bounds = if unit {
+                let x = min_x + x as u32;
+                let y = min_y + y as u32;
+                (x, y, x + 1, y + 1)
+            } else {
+                cell_bounds(
+                    self.grid,
+                    start_cell_x + x as i64,
+                    start_cell_y + y as i64,
+                    dimensions,
+                )
+            };
+            let index = bounds.1 as usize * image_width + bounds.0 as usize;
+            let source = if unit {
+                (mask.coverage_bytes()[index] != 0).then(|| {
+                    let i = index * 4;
+                    [input[i], input[i + 1], input[i + 2]]
+                })
+            } else {
+                sample(bounds)
+            };
+            let Some(source) = source else {
+                len = 0;
                 return;
             };
 
-            let weight_offset = weights.len() - history.len();
             let mut adjusted = source.map(f32::from);
-            for (error, &weight) in history.iter().zip(&weights[weight_offset..]) {
+            let offset = weights.len() - len;
+            for (error, &weight) in history[cursor + offset..cursor + weights.len()]
+                .iter()
+                .zip(&weights[offset..])
+            {
                 for channel in 0..3 {
                     adjusted[channel] += error[channel] * weight;
                 }
             }
             let adjusted = adjusted.map(|channel| channel.clamp(0.0, 255.0).round() as u8);
             let colour = self.palette.nearest_colour(adjusted);
-            write_cell(input, output, mask, image_width, bounds, colour);
-
-            if history.len() == self.history_length {
-                history.pop_front();
+            if unit {
+                let i = index * 4;
+                output[i..i + 4].copy_from_slice(&[colour[0], colour[1], colour[2], input[i + 3]]);
+            } else {
+                write_cell(input, output, mask, image_width, bounds, colour);
             }
-            history.push_back(std::array::from_fn(|channel| {
+
+            let error = std::array::from_fn(|channel| {
                 f32::from(source[channel]) - f32::from(colour[channel])
-            }));
+            });
+            history[cursor] = error;
+            history[cursor + weights.len()] = error;
+            cursor += 1;
+            if cursor == weights.len() {
+                cursor = 0;
+            }
+            len = (len + 1).min(weights.len());
         });
         Ok(())
     }
@@ -222,17 +251,64 @@ fn error_weights(length: usize, decay: f32) -> Vec<f32> {
 }
 
 fn for_each_hilbert_cell(width: u64, height: u64, mut visit: impl FnMut(u64, u64)) {
-    let side = width.max(height).next_power_of_two();
-    // ponytail: padding avoids storing and sorting the curve; add recursive
-    // pruning if extremely narrow, high-resolution images become important.
-    for index in 0..u128::from(side) * u128::from(side) {
-        let (x, y) = hilbert_point(side, index);
-        if x < width && y < height {
+    // Each orientation is a transpose, a half-turn, or both. The first
+    // quadrant transposes the axes and the last also reverses both axes.
+    fn walk(
+        origin: (u64, u64),
+        side: u64,
+        size: (u64, u64),
+        swap: bool,
+        reverse: bool,
+        visit: &mut impl FnMut(u64, u64),
+    ) {
+        let (x, y) = origin;
+        if x >= size.0 || y >= size.1 {
+            return;
+        }
+        if side == 1 {
             visit(x, y);
+            return;
+        }
+        let half = side / 2;
+        let (a, b) = if reverse { (half, 0) } else { (0, half) };
+        let (dx, dy) = if swap { (b, a) } else { (a, b) };
+        if side == 2 && x + 1 < size.0 && y + 1 < size.1 {
+            visit(x + a, y + a);
+            visit(x + dx, y + dy);
+            visit(x + b, y + b);
+            visit(x + dy, y + dx);
+            return;
+        }
+        walk((x + a, y + a), half, size, !swap, reverse, visit);
+        walk((x + dx, y + dy), half, size, swap, reverse, visit);
+        walk((x + b, y + b), half, size, swap, reverse, visit);
+        walk((x + dy, y + dx), half, size, !swap, !reverse, visit);
+    }
+    walk(
+        (0, 0),
+        width.max(height).next_power_of_two(),
+        (width, height),
+        false,
+        false,
+        &mut visit,
+    );
+}
+
+#[test]
+fn clipped_traversal_matches_index_order() {
+    for width in 1..=33 {
+        for height in 1..=33 {
+            let side = u64::max(width, height).next_power_of_two();
+            let expected: Vec<_> = (0..u128::from(side).pow(2))
+                .map(|index| hilbert_point(side, index))
+                .filter(|&(x, y)| x < width && y < height)
+                .collect();
+            assert_eq!(hilbert_cells(width, height), expected);
         }
     }
 }
 
+#[cfg(test)]
 fn hilbert_point(side: u64, mut index: u128) -> (u64, u64) {
     let (mut x, mut y) = (0, 0);
     let mut scale = 1;
