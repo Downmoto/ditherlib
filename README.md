@@ -17,6 +17,7 @@ effects in an ordered pipeline when one pass is not enough.
 - [Quick start](#quick-start)
 - [Core concepts](#core-concepts)
 - [Effect catalogue](#effect-catalogue)
+- [Pixel grids and offsets](#pixel-grids-and-offsets)
 - [Palettes](#palettes)
 - [Selections](#selections)
 - [Pipelines](#pipelines)
@@ -99,9 +100,64 @@ families, such as `effects::dither::diffusion::ErrorDiffusion`.
 | [`OstromoukhovDither`](https://docs.rs/ditherlib/latest/ditherlib/effects/dither/ostromoukhov/struct.OstromoukhovDither.html) | Apply tone-adaptive variable-coefficient diffusion. |
 | [`RiemersmaDither`](https://docs.rs/ditherlib/latest/ditherlib/effects/dither/riemersma/struct.RiemersmaDither.html) | Diffuse error along a Hilbert curve. |
 
-Threshold, ordered, noise, error-diffusion, Ostromoukhov, and Riemersma
-effects share logical-pixel sizing, grid offsets, and sampling controls. The
-API documentation covers every parameter and validation rule.
+## Pixel grids and offsets
+
+`Threshold`, `OrderedDither`, `NoiseDither`, `ErrorDiffusion`,
+`OstromoukhovDither` and `RiemersmaDither` group source pixels into cells.
+Each cell supplies one sampled colour. At the default 1×1 size all sampling
+modes read the same pixel. With larger cells, the default average uses only
+the selected pixels inside the image, weighted by mask coverage.
+
+`with_grid_offset(x, y)` moves the cell boundaries in **image pixels**.
+Positive values move the origin right and down. Negative values move it left
+and up. For `Threshold`, moving by a whole cell leaves the output unchanged,
+so every integer offset gives the same result at 1×1.
+
+`OrderedDither::with_offset(x, y)` moves the threshold map in **logical
+pixels** while leaving the sampled cells in place. On a 4×4 grid, a map
+offset of one moves the pattern four image pixels. The pattern repeats at
+the rotated map dimensions.
+
+Try both offsets on the same row of twelve grey pixels. Each `#` represents
+white and each `.` represents black. The image is one pixel tall, so the
+4×4 cells are clipped vertically.
+
+```rust
+use ditherlib::prelude::*;
+
+let levels = [80, 100, 120, 140, 160, 180, 200, 220, 100, 100, 100, 100];
+let pixels = levels.map(|v| [v, v, v, 255]);
+let image = SourceImage::from_rgba8(12, 1, pixels.as_flattened())?;
+let row = |effect: &dyn Effect| -> ditherlib::Result<String> {
+    let output = Renderer::new().render(&image, effect, &Selection::All)?;
+    Ok(output.rgba8_bytes().chunks_exact(4)
+        .map(|p| if p[0] == 255 { '#' } else { '.' }).collect())
+};
+
+let bw = Palette::black_and_white();
+let threshold = Threshold::new(bw.clone()).with_pixel_size(4, 4)?;
+assert_eq!(row(&threshold)?, "....####....");
+assert_eq!(row(&threshold.clone().with_grid_offset(1, 0))?, ".########...");
+assert_eq!(row(&threshold.with_grid_offset(4, 0))?, "....####....");
+
+let ordered = OrderedDither::new(bw, ThresholdMap::bayer_2x2()).with_pixel_size(4, 4)?;
+assert_eq!(row(&ordered)?, "....####....");
+assert_eq!(row(&ordered.clone().with_grid_offset(1, 0))?, ".....####...");
+assert_eq!(row(&ordered.with_offset(1, 0))?, "####....####");
+# Ok::<(), ditherlib::DitherError>(())
+```
+
+Whole-cell shifts preserve boundaries but can change logical coordinates.
+Ordered maps and seeded noise use those coordinates. With serpentine
+`ErrorDiffusion` and with `OstromoukhovDither`, shifting vertically by one
+cell height reverses each row’s scan direction. Two cell heights restore it.
+Raster scans and Riemersma traversal keep their order for whole-cell shifts.
+
+| Setting | When output stays the same |
+| --- | --- |
+| Noise seed | At zero strength, both noise algorithms behave like Threshold with the same grid and palette. Seed zero still generates noise at full strength. |
+| Riemersma decay | With a history length of one, the only retained error has full weight for every valid decay. |
+| Line halftone phase or channel offset | Only the rotated screen’s y coordinate determines the lines. Changing the x component has no effect, even at an angle. |
 
 ## Palettes
 

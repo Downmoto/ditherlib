@@ -67,74 +67,12 @@ impl NoiseDither {
         self.algorithm
     }
 
-    /// Sets the logical pixel width.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when `width` is zero.
-    pub fn with_pixel_width(mut self, width: u32) -> Result<Self> {
-        self.grid = self.grid.with_width(width)?;
-        Ok(self)
-    }
+    super::cells::pixel_grid_methods!(
+        "The noise pattern follows logical coordinates, so even a whole-cell shift can change it."
+    );
 
-    /// Returns the logical pixel width.
-    pub const fn pixel_width(&self) -> u32 {
-        self.grid.width()
-    }
-
-    /// Sets the logical pixel height.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when `height` is zero.
-    pub fn with_pixel_height(mut self, height: u32) -> Result<Self> {
-        self.grid = self.grid.with_height(height)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel height.
-    pub const fn pixel_height(&self) -> u32 {
-        self.grid.height()
-    }
-
-    /// Sets the logical pixel width and height.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ErrorKind::InvalidParameter`] when either dimension is zero.
-    pub fn with_pixel_size(mut self, width: u32, height: u32) -> Result<Self> {
-        self.grid = self.grid.with_size(width, height)?;
-        Ok(self)
-    }
-
-    /// Returns the logical pixel dimensions as `(width, height)`.
-    pub const fn pixel_size(&self) -> (u32, u32) {
-        self.grid.size()
-    }
-
-    /// Offsets the logical pixel grid in image pixels.
-    pub const fn with_grid_offset(mut self, x: i32, y: i32) -> Self {
-        self.grid = self.grid.with_offset(x, y);
-        self
-    }
-
-    /// Returns the logical pixel grid offset as `(x, y)` image pixels.
-    pub const fn grid_offset(&self) -> (i32, i32) {
-        self.grid.offset()
-    }
-
-    /// Selects the source-colour sampling used for each logical pixel.
-    pub const fn with_sampling(mut self, sampling: SamplingMode) -> Self {
-        self.grid = self.grid.with_sampling(sampling);
-        self
-    }
-
-    /// Returns the source-colour sampling mode.
-    pub const fn sampling(&self) -> SamplingMode {
-        self.grid.sampling()
-    }
-
-    /// Sets the deterministic noise seed.
+    /// Sets the deterministic noise seed. Zero is a valid seed and still
+    /// produces noise. At zero strength every seed gives the same output.
     pub const fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
         self

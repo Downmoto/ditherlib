@@ -60,20 +60,20 @@ baseline when comparing results on another machine.
 
 ### Public API clarity
 
-- [ ] Document when settings leave output unchanged. At 1×1, all sampling
+- [x] Document when settings leave output unchanged. At 1×1, all sampling
   modes use the same source pixel. Threshold grid offsets also leave output
   unchanged. Show how a one-pixel shift affects a 4×4 grid and how a
   four-pixel shift restores the original Threshold cell boundaries.
-- [ ] Explain offset units. Ordered dithering uses `with_grid_offset()` to
+- [x] Explain offset units. Ordered dithering uses `with_grid_offset()` to
   move the grid in image pixels and `with_offset()` to move the threshold
   map in logical pixels. Show both on the same image with a 4×4 grid.
-- [ ] Add output comparisons for all six grid-based effects. Cover partial
+- [x] Add output comparisons for all six grid-based effects. Cover partial
   cells, negative offsets, repeating patterns and vertical shifts that
   reverse serpentine scan direction.
-- [ ] Document and test other parameter interactions, including zero noise
+- [x] Document and test other parameter interactions, including zero noise
   strength and seed, Riemersma history length one and decay, and the unused
   horizontal screen coordinate in line halftones.
-- [ ] Consolidate repeated configuration logic around the internal
+- [x] Consolidate repeated configuration logic around the internal
   `PixelGrid` while retaining all 1.0 public methods.
 
 ### Verification
