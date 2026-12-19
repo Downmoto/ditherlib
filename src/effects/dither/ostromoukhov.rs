@@ -1,4 +1,4 @@
-use super::cells::{PixelGrid, SamplingMode, cell_bounds, sample_cell, write_cell};
+use super::cells::{PixelGrid, SamplingMode, cell_bounds, cell_sampler, write_cell};
 use super::palette::Palette;
 use crate::{Effect, Mask, Result};
 
@@ -248,29 +248,20 @@ impl Effect for OstromoukhovDither {
         let height = (self.grid.cell_y(max_y - 1) - start_cell_y + 1) as usize;
         let mut current = Vec::with_capacity(width);
         let mut next = Vec::with_capacity(width);
-        fill_row(
-            &mut current,
-            input,
-            mask,
-            image_width,
-            self.grid,
-            dimensions,
-            start_cell_x,
-            start_cell_y,
-            width,
-        );
+        let mut sample = cell_sampler(input, mask, image_width, self.grid.sampling());
+        let mut fill_row = |row: &mut Vec<Option<[u8; 3]>>, cell_y| {
+            row.extend((0..width).map(|cell_x| {
+                sample(cell_bounds(
+                    self.grid,
+                    start_cell_x + cell_x as i64,
+                    cell_y,
+                    dimensions,
+                ))
+            }));
+        };
+        fill_row(&mut current, start_cell_y);
         if height > 1 {
-            fill_row(
-                &mut next,
-                input,
-                mask,
-                image_width,
-                self.grid,
-                dimensions,
-                start_cell_x,
-                start_cell_y + 1,
-                width,
-            );
+            fill_row(&mut next, start_cell_y + 1);
         }
         let mut errors = vec![[0i32; 3]; width];
         let mut next_errors = vec![[0i32; 3]; width];
@@ -344,44 +335,11 @@ impl Effect for OstromoukhovDither {
             next_errors.fill([0; 3]);
             next.clear();
             if cell_y + 2 < height {
-                fill_row(
-                    &mut next,
-                    input,
-                    mask,
-                    image_width,
-                    self.grid,
-                    dimensions,
-                    start_cell_x,
-                    start_cell_y + cell_y as i64 + 2,
-                    width,
-                );
+                fill_row(&mut next, start_cell_y + cell_y as i64 + 2);
             }
         }
         Ok(())
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn fill_row(
-    row: &mut Vec<Option<[u8; 3]>>,
-    input: &[u8],
-    mask: &Mask,
-    image_width: usize,
-    grid: PixelGrid,
-    dimensions: (u32, u32),
-    start_cell_x: i64,
-    cell_y: i64,
-    width: usize,
-) {
-    row.extend((0..width).map(|cell_x| {
-        sample_cell(
-            input,
-            mask,
-            image_width,
-            cell_bounds(grid, start_cell_x + cell_x as i64, cell_y, dimensions),
-            grid.sampling(),
-        )
-    }));
 }
 
 fn diffuse_to(

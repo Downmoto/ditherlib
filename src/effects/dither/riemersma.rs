@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::cells::{PixelGrid, SamplingMode, cell_bounds, sample_cell, write_cell};
+use super::cells::{PixelGrid, SamplingMode, cell_bounds, cell_sampler, write_cell};
 use super::palette::Palette;
 use crate::{DitherError, Effect, ErrorKind, Mask, Result};
 
@@ -168,6 +168,7 @@ impl Effect for RiemersmaDither {
         let image_width = dimensions.0 as usize;
         let weights = error_weights(self.history_length, self.decay);
         let mut history = VecDeque::<[f32; 3]>::with_capacity(self.history_length);
+        let mut sample = cell_sampler(input, mask, image_width, self.grid.sampling());
         let mut previous = None;
 
         for_each_hilbert_cell(width, height, |x, y| {
@@ -184,8 +185,7 @@ impl Effect for RiemersmaDither {
                 start_cell_y + y as i64,
                 dimensions,
             );
-            let Some(source) = sample_cell(input, mask, image_width, bounds, self.grid.sampling())
-            else {
+            let Some(source) = sample(bounds) else {
                 history.clear();
                 return;
             };
