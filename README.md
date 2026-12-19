@@ -1,4 +1,4 @@
-![Ditherlib: image effects and dithering for Rust](https://raw.githubusercontent.com/Downmoto/ditherlib/master/assets/ditherlib_banner_v1.0.0.png)
+![Ditherlib: image effects and dithering for Rust](https://raw.githubusercontent.com/Downmoto/ditherlib/master/assets/ditherlib_banner_v1.1.0.png)
 
 [![Crates.io](https://img.shields.io/crates/v/ditherlib.svg)](https://crates.io/crates/ditherlib)
 [![Documentation](https://docs.rs/ditherlib/badge.svg)](https://docs.rs/ditherlib)
@@ -39,7 +39,7 @@ Or add Ditherlib directly to `Cargo.toml`:
 
 ```toml
 [dependencies]
-ditherlib = "1"
+ditherlib = "1.1"
 ```
 
 JPEG and PNG support are enabled by default. See [Codec features](#codec-features)
@@ -227,7 +227,7 @@ codecs:
 
 ```toml
 [dependencies]
-ditherlib = { version = "1", default-features = false, features = ["png", "webp"] }
+ditherlib = { version = "1.1", default-features = false, features = ["png", "webp"] }
 ```
 
 Available codec features are `avif`, `bmp`, `dds`, `exr`, `ff`, `gif`, `hdr`, `ico`,
